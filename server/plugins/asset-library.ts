@@ -12,14 +12,23 @@ import type { Plugin } from 'vite';
 import { isDirectoryImportProjectId, normalizeDirectoryImportHashes } from '../../shared/directory-import.ts';
 import { importLibraryAssets, MAX_LIBRARY_IMPORT_IDS } from '../asset-library/import.ts';
 import { sharedAssetLibrary } from '../asset-library/service.ts';
-import { projectStoreHttpAuthorized } from '../project-store-http-auth.ts';
+import { projectStoreHttpAuthorized, projectStoreReadAuthorized } from '../project-store-http-auth.ts';
 import { UploadTooLargeError } from '../r2.ts';
 import { readBody, sendError, sendJson } from './upload-route-http.ts';
 
 export const ASSET_LIBRARY_ROUTE = '/api/asset-library';
 
+// Browsers omit Origin on same-origin GETs, so reads (status/search/thumb)
+// use the read rule (loopback + Sec-Fetch-Site); the import POST keeps the
+// stricter same-origin write rule.
+export function assetLibraryRequestAuthorized(req: IncomingMessage): boolean {
+  return req.method === 'GET' || req.method === 'HEAD'
+    ? projectStoreReadAuthorized(req)
+    : projectStoreHttpAuthorized(req);
+}
+
 function authorized(req: IncomingMessage, res: ServerResponse): boolean {
-  if (projectStoreHttpAuthorized(req)) return true;
+  if (assetLibraryRequestAuthorized(req)) return true;
   req.resume();
   sendError(res, 403, 'asset library access is not authorized for this request');
   return false;

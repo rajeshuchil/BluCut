@@ -22,6 +22,7 @@ export const TRANSCRIPT_TOOL_SCHEMAS: AgentToolSchema[] = [
     input_schema: { type: 'object', properties: {
       track: { type: 'string', description: 'Track alias or stable id whose audio to transcribe (default A1).' },
       provider: { type: 'string', enum: ['assemblyai', 'local', 'openai', 'mistral', 'deepgram', 'groq', 'elevenlabs', 'cartesia'], description: 'Optional configured provider override. Omit to use the provider selected in Settings.' },
+      language: { type: 'string', pattern: '^(auto|[a-z]{2,3}(-[A-Za-z]{2,4})?)$', description: 'Optional spoken-language code for this call only (e.g. "hi" for Hindi/Hinglish voiceovers, "en", "auto"); overrides the Settings language without changing it. Clips that already have a transcript are skipped either way.' },
     } },
   },
   {
@@ -119,15 +120,16 @@ export const TRANSCRIPT_TOOL_SCHEMAS: AgentToolSchema[] = [
   },
   {
     name: 'manage_transcript',
-    description: 'Correct source transcripts and manage translation variants; most actions leave word timing and clip duration unchanged. Eight actions:\n'
+    description: 'Correct source transcripts and manage translation variants; most actions leave word timing and clip duration unchanged. Nine actions:\n'
       + '- fix: correct the source transcript. For a word, pass wordIndex or find with the incorrect source text plus text with the correction; only word.text changes. To rename or merge a speaker, pass from with an existing label such as "A" plus to with the new display name; passing another existing label merges them. Only word.speaker changes.\n'
       + '- clear_edits: restore the clip to the raw transcript by clearing deleted words, silence caps, gap overrides, and play-order overrides (same as the Transcript panel 「还原全部」). Retimes the clip to the full transcript duration.\n'
       + '- set_play_order: reorder spoken playback via playOrder word-index array (same as dragging speech blocks in the Transcript panel). Pass playOrder:null or clearPlayOrder:true to restore chronological order. Retimes the clip.\n'
-      + '- retry_transcription: force ASR to rerun for the clip and replace its transcript when transcription is stuck, failed, or needs refreshing. Accepts the same optional provider override as transcribe_track.\n'
+      + '- retry_transcription: force ASR to rerun for the clip and replace its transcript when transcription is stuck, failed, or needs refreshing. Accepts the same optional provider and language overrides as transcribe_track (e.g. language "auto" or "en" when a Hindi-forced transcript came out as nonsense). Clears translation/Hinglish variants; rerun transliterate_roman afterwards.\n'
       + '- translation_create: translate the full transcript to lang and create or replace a word-level translation variant sharing the source timeline.\n'
       + '- translation_ensure: idempotently reuse an existing variant for lang or create it otherwise. Prefer this for ordinary translation requests.\n'
       + '- translation_list: list the source transcript and all translation variants with id/lang/word count.\n'
       + '- translation_read: read words from a translation variant selected by lang or targetLanguage.\n'
+      + '- transliterate_roman: local, no-API script conversion of a Devanagari (Hindi/Hinglish) transcript into Roman-script Hinglish, one word for one word, stored as the "Hinglish (Roman)" variant (read it with translation_read lang "Hinglish (Roman)"; show it in captions like a translation). Wording is never translated or changed and word timing is preserved. Idempotent; pass force:true to rebuild.\n'
       + 'Translation variants contain translated text only. To display a language in captions, use edit_captions language_mode.',
     input_schema: {
       type: 'object',
@@ -136,7 +138,7 @@ export const TRANSCRIPT_TOOL_SCHEMAS: AgentToolSchema[] = [
           type: 'string',
           enum: [
             'fix', 'clear_edits', 'set_play_order', 'retry_transcription',
-            'translation_create', 'translation_ensure', 'translation_list', 'translation_read',
+            'translation_create', 'translation_ensure', 'translation_list', 'translation_read', 'transliterate_roman',
           ],
           description: 'See the tool description: correct words/speakers, restore edits, set speech play order, rerun ASR, or manage translations.',
         },
@@ -161,6 +163,8 @@ export const TRANSCRIPT_TOOL_SCHEMAS: AgentToolSchema[] = [
           type: 'boolean',
           description: 'set_play_order: when true, clear transcriptPlayOrder and restore chronological speech.',
         },
+        force: { type: 'boolean', description: 'transliterate_roman: rebuild the Hinglish (Roman) variant even if it exists.' },
+        language: { type: 'string', pattern: '^(auto|[a-z]{2,3}(-[A-Za-z]{2,4})?)$', description: 'retry_transcription: optional spoken-language code for this call only (e.g. "hi", "en", "auto"). Omit to use the Settings language.' },
         lang: { type: 'string', description: 'translation_create/ensure: target language, such as English, Chinese, or Japanese; translation_read: variant language to read.' },
         targetLanguage: { type: 'string', description: 'translation_read: alias of lang for selecting the translated language.' },
       },

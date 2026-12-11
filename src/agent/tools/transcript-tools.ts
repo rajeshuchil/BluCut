@@ -11,6 +11,10 @@ import type { Action } from '../../editor/reduce';
 import { execFindTranscript, findPhrase, normalize } from './transcript-find';
 import { execReadTranscript } from './transcript-read';
 import { execSearchMedia } from './media-search';
+import { transliterateRoman } from './transcript-transliterate';
+
+/** Variant label for Roman-script Hinglish (script conversion only, never translation). */
+export { HINGLISH_ROMAN_LANG } from './transcript-transliterate';
 
 type Args = Record<string, unknown>;
 
@@ -131,15 +135,21 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
     if (args.provider !== undefined && provider === undefined) {
       return { error: `unsupported transcription provider: ${String(args.provider)}` };
     }
+    // Same per-call language override as transcribe_track, so a transcript
+    // made in the wrong language (e.g. "hi" forced on English audio) can be
+    // redone correctly.
+    const language = typeof args.language === 'string' && /^(auto|[a-z]{2,3}(-[A-Za-z]{2,4})?)$/.test(args.language.trim())
+      ? args.language.trim() : undefined;
+    if (args.language !== undefined && language === undefined) return { error: `unsupported language code: ${String(args.language)}` };
     try {
       const r = await transcribePath(
         it.src,
         (note) => { if (note) ctx.onToolProgress?.(note); },
-        {},
+        language ? { languageCode: language } : {},
         provider,
       );
       ctx.commands.setItemTranscript(it.id, r.words);
-      return { ok: true, action, itemId: it.id, words: r.words.length, text: r.text.slice(0, 200), retried: true };
+      return { ok: true, action, itemId: it.id, words: r.words.length, text: r.text.slice(0, 200), retried: true, language: language ?? 'settings-default' };
     } catch (e) {
       return { error: `transcription failed: ${e instanceof Error ? e.message : String(e)}` };
     }
@@ -240,6 +250,8 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
     return { ok: true, action, itemId: it.id, lang: v.lang, variantId: v.id, words: v.words.length, text: v.words.map((w) => w.text).join(' ').slice(0, 400) };
   }
 
+  if (action === 'transliterate_roman') return transliterateRoman(it, args.force === true, ctx);
+
   // translation_create (always (re)translate + overwrite) / translation_ensure (idempotent: reuse if present).
   if (action === 'translation_create' || action === 'translation_ensure') {
     const lang = String(args.lang ?? '').trim();
@@ -260,7 +272,7 @@ async function manageTranscript(args: Args, ctx: AgentContext, track: TrackId, a
     }
   }
 
-  return { error: `unsupported action "${action}"; use fix / clear_edits / set_play_order / retry_transcription / translation_create / translation_ensure / translation_list / translation_read` };
+  return { error: `unsupported action "${action}"; use fix / clear_edits / set_play_order / retry_transcription / translation_create / translation_ensure / translation_list / translation_read / transliterate_roman` };
 }
 
 // Execute a transcript/caption tool. Returns undefined if `name` isn't one of ours.
@@ -279,6 +291,9 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
       if (args.provider !== undefined && provider === undefined) {
         return { error: `unsupported transcription provider: ${String(args.provider)}` };
       }
+      const language = typeof args.language === 'string' && /^(auto|[a-z]{2,3}(-[A-Za-z]{2,4})?)$/.test(args.language.trim())
+        ? args.language.trim() : undefined;
+      if (args.language !== undefined && language === undefined) return { error: `unsupported language code: ${String(args.language)}` };
       // Transcribe ALL audio/video clips on the track (not just the first).
       const clips = ctx.getState().items
         .filter((it) => (it.kind === 'audio' || it.kind === 'video') && it.track === track && it.src)
@@ -292,7 +307,7 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
             continue;
           }
           try {
-            const r = await transcribePath(it.src!, (note) => { if (note) ctx.onToolProgress?.(note); }, {}, provider);
+            const r = await transcribePath(it.src!, (note) => { if (note) ctx.onToolProgress?.(note); }, language ? { languageCode: language } : {}, provider);
             ctx.commands.setItemTranscript(it.id, r.words);
             results.push({ itemId: it.id, words: r.words.length, text: r.text.slice(0, 200) });
           } catch (transcribeError) {
@@ -305,7 +320,7 @@ export async function execTranscriptTool(name: string, args: Args, ctx: AgentCon
             throw transcribeError;
           }
         }
-        return { ok: true, track: alias, provider: provider ?? 'settings-default', clips: results.length, results };
+        return { ok: true, track: alias, provider: provider ?? 'settings-default', language: language ?? 'settings-default', clips: results.length, results };
       } catch (e) {
         const base = e instanceof Error ? e.message : String(e);
         return { error: `transcription failed: ${base}`, partial: results };

@@ -122,6 +122,16 @@ const ROUTING_GROUPS: readonly RoutingGroup[] = [
   },
   {
     requestKeywords: [
+      'commentary', 'voiceover', 'voice over', 'hinglish', 'hindi', 'comedy edit', 'facecam', 'gameplay',
+      'punchline', 'memes', 'edit my video', 'edit this video',
+    ],
+    tools: [
+      'commentary_edit', 'transcribe_track', 'manage_transcript', 'read_transcript',
+      'search_library_assets', 'import_library_assets', 'list_library_attributions', 'view_asset_frames',
+    ],
+  },
+  {
+    requestKeywords: [
       'publish', 'post to', 'post on', 'post it', 'share to', 'upload to', 'upload-post',
       '发布', '发到', '上传到',
     ],

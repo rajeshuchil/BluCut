@@ -18,6 +18,7 @@ import { TRACK_TOOL_NAMES, TRACK_TOOL_SCHEMAS } from './tools/schemas/track-tool
 import { DESIGN_TOOL_NAMES, DESIGN_TOOL_SCHEMAS } from './tools/schemas/design-tools';
 import { STOCK_TOOL_NAMES, STOCK_TOOL_SCHEMAS } from './tools/schemas/stock-tools';
 import { ASSET_LIBRARY_TOOL_NAMES, ASSET_LIBRARY_TOOL_SCHEMAS } from './tools/asset-library-tools';
+import { COMMENTARY_EDIT_TOOL_NAMES, COMMENTARY_EDIT_TOOL_SCHEMAS } from './tools/commentary-edit-tools';
 import { CAPTIONS_TOOL_NAMES, CAPTIONS_TOOL_SCHEMAS } from './tools/schemas/captions-tools';
 import { CAPTION_AVOIDANCE_TOOL_NAMES, CAPTION_AVOIDANCE_TOOL_SCHEMAS } from './tools/caption-avoidance-tools';
 import { PLACE_GRAPHICS_TOOL_NAMES, PLACE_GRAPHICS_TOOL_SCHEMAS } from './tools/placement-tools';
@@ -190,6 +191,7 @@ export const TOOL_SCHEMAS: AgentToolSchema[] = [
   ...AGENT_PATH_IMPORT_SCHEMAS,
   // Local licence-verified asset library: approved-only search, import by id, attributions.
   ...ASSET_LIBRARY_TOOL_SCHEMAS,
+  ...COMMENTARY_EDIT_TOOL_SCHEMAS,
   ...TIMELINE_IMPORT_TOOL_SCHEMAS,
   // Optional advisory review of multi-scene plans; it has no runtime enforcement role.
   ...SCENE_QUALITY_TOOL_SCHEMAS,
@@ -289,6 +291,9 @@ const EXECUTOR_GROUPS: ReadonlyArray<readonly [ReadonlySet<string>, ToolExecutor
   [ASSET_LIBRARY_TOOL_NAMES, async () => (
     await import('./tools/asset-library-tools')
   ).execAssetLibraryTool],
+  [COMMENTARY_EDIT_TOOL_NAMES, async () => (
+    await import('./tools/commentary-edit-tools')
+  ).execCommentaryEditTool],
   [TIMELINE_IMPORT_TOOL_NAMES, async () => (
     await import('./tools/timeline-import-tools')
   ).execTimelineImportTool],

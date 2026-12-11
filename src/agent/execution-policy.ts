@@ -114,6 +114,11 @@ export function policyForTool(
   args?: Readonly<Record<string, unknown>>,
 ): ToolExecutionPolicy {
   if (name === 'manage_design_style') return designStylePolicy(args);
+  if (name === 'commentary_edit') {
+    return args?.action === 'roles' || args?.action === 'plan'
+      ? { effect: 'read', recovery: 'pure' }
+      : { effect: 'reversible_edit', recovery: 'idempotent' };
+  }
   if (READ_TOOLS.has(name) || isExternalReadTool(name) || isExternalGlobalReadTool(name)) {
     return { effect: 'read', recovery: 'pure' };
   }
