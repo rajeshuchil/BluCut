@@ -12,6 +12,7 @@
 //              published once, so the whole edit is a single undo step and the
 //              normal proposal/autosave path applies. Original media is only
 //              referenced, never modified.
+import { agentAutoApply } from '../approval-mode';
 import type { AgentContext } from '../context';
 import type { AgentToolSchema } from '../tool-schema';
 import type { TimelineItem } from '../../editor/types';
@@ -398,14 +399,19 @@ async function execApply(args: Args, ctx: AgentContext, deps: CommentaryDeps): P
   // 5. Publish once: one undo step, normal autosave.
   ctx.commands.applyDoc(draft.getDoc());
   const credits = await execAssetLibraryToolWithHttp('list_library_attributions', {}, ctx, deps.http) as { descriptionCredits?: string[] };
+  // In manual approval mode the change is only a proposal until the user accepts it.
+  const pending = (ctx.getApprovalMode?.() ?? (agentAutoApply() ? 'auto' : 'manual')) === 'manual';
   return {
     ok: true,
+    pendingApproval: pending,
     applied: placedCount + (zooms.length ? 1 : 0),
     createdItems: created.map((it) => ({ itemId: it.id, track: ctx.getState().tracks?.[it.track]?.name ?? it.track, fromFrame: it.startFrame, durationInFrames: it.durationInFrames, name: it.name })),
     zooms: zooms.length,
     ...(problems.length ? { skipped: problems } : {}),
     descriptionCredits: credits.descriptionCredits ?? [],
-    note: 'Applied as one change: a single undo reverts the whole plan. Original media files are referenced, not modified. Paste descriptionCredits into the video description (CC BY).',
+    note: `${pending
+      ? 'PROPOSED, NOT YET APPLIED: tell the user to review and accept the proposal; nothing is on their timeline until then. Once accepted, a single undo reverts the whole plan.'
+      : 'Applied as one change: a single undo reverts the whole plan.'} Original media files are referenced, not modified. Paste descriptionCredits into the video description (CC BY).`,
   };
 }
 

@@ -2,9 +2,9 @@
 // edit-item-tools.ts so unit checks avoid its GL .frag dependency.
 // Committers delegate to EditorCommands, preserving atomic-batch semantics.
 import type {
-  ItemKeyframes, Keyframe, KeyframeProp, MediaAsset, TimelineItem, TimelineState,
+  ItemKeyframes, Keyframe, KeyframeProp, MediaAsset, TimelineItem, TimelineState, TrackId,
 } from '../../editor/types';
-import { defaultTrackId, resolveTrackId, selectedIdsOf } from '../../editor/types';
+import { defaultTrackId, resolveTrackId, selectedIdsOf, timelineTrackIds, trackAlias, trackKind } from '../../editor/types';
 import { isValidEasing } from '../../editor/keyframes';
 import { validateBackgroundFillUpdate } from './edit-item-background-fill';
 import { getKeyframePropertyDefinition, KEYFRAME_PROPS, supportsKeyframeProperty } from '../../editor/keyframeRegistry';
@@ -44,6 +44,28 @@ const CSS_EASING_ALIASES: Record<string, Keyframe['easing']> = {
 
 function normalizeEasing(easing: unknown): unknown {
   return typeof easing === 'string' ? CSS_EASING_ALIASES[easing] ?? easing : easing;
+}
+
+/**
+ * Track for an add. An omitted track uses the default lane (V1/A1). A track that
+ * was named but does not resolve is an error: falling back silently put clips on
+ * the main footage or voiceover while the caller believed otherwise.
+ */
+export function resolveAddTrack(
+  state: TimelineState,
+  entry: Record<string, unknown>,
+  kind: 'video' | 'audio',
+): { track?: TrackId | null; error?: string } {
+  const raw = entry.track ?? entry.trackId;
+  if (raw === undefined || raw === null || raw === '') {
+    return { track: resolveTrackId(state, kind === 'audio' ? 'A1' : 'V1', kind) ?? defaultTrackId(state, kind) };
+  }
+  const track = resolveTrackId(state, raw, kind);
+  if (track) return { track };
+  const available = timelineTrackIds(state)
+    .filter((id) => trackKind(state, id) === kind)
+    .map((id) => `${trackAlias(state, id)}=${id}${state.tracks?.[id]?.name ? ` "${state.tracks[id].name}"` : ''}`);
+  return { error: `no ${kind} track "${String(raw)}". Pass a track id or alias (not a name), or omit track. ${kind} tracks: ${available.join(', ') || 'none — create one with edit_track'}` };
 }
 
 function findItem(items: TimelineItem[], id: unknown): TimelineItem | null {
@@ -353,8 +375,9 @@ export function validateAuthoredAdd(
   if (entry.assetId !== undefined) {
     return { error: `${type} is authored — do not pass assetId; set text/color/name props directly` };
   }
-  const track = resolveTrackId(state, entry.track ?? entry.trackId ?? 'V1', 'video')
-    ?? defaultTrackId(state, 'video');
+  const target = resolveAddTrack(state, entry, 'video');
+  if (target.error) return { error: target.error };
+  const track = target.track;
   if (!track) return { error: 'no video track for placement — create one with edit_track first' };
   const startFrame = finiteNum(entry.startFrame) ?? finiteNum(entry.fromFrame);
   const durationInFrames = finiteNum(entry.durationInFrames);
@@ -432,8 +455,9 @@ export function validateGenericAdd(
     return { error: `asset ${asset.id} is kind=${asset.kind}, not ${type} — pass type:"${asset.kind}"` };
   }
   const family = type === 'audio' ? 'audio' : 'video';
-  const track = resolveTrackId(state, entry.track ?? entry.trackId ?? (family === 'audio' ? 'A1' : 'V1'), family)
-    ?? defaultTrackId(state, family);
+  const target = resolveAddTrack(state, entry, family);
+  if (target.error) return { error: target.error };
+  const track = target.track;
   if (!track) return { error: `no ${family} track for placement — create one with edit_track first` };
   const startFrame = finiteNum(entry.startFrame) ?? finiteNum(entry.fromFrame);
   const durationInFrames = finiteNum(entry.durationInFrames);

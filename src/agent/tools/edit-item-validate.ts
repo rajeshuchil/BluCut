@@ -19,6 +19,7 @@ import {
   validateGenericDelete,
   validateGenericUpdate,
   validateSlipUpdate,
+  resolveAddTrack,
 } from './edit-item-generic';
 import { parseTransitionAssetId, parseZoomLibraryId } from './library-catalog';
 import {
@@ -296,7 +297,9 @@ function validateMgAdd(ctx: AgentContext, entry: Entry): OpResult {
     ?? ctx.templates.find((item) => item.name.toLowerCase() === id.toLowerCase());
   if (!template) return { error: `unknown motion-graphic ${id}`, hint: 'browse_library category=motion-graphics' };
   const state = ctx.getState();
-  const track = resolveTrackId(state, entry.track ?? entry.trackId ?? 'V1', 'video') ?? defaultTrackId(state, 'video');
+  const target = resolveAddTrack(state, entry, 'video');
+  if (target.error) return { error: target.error };
+  const track = target.track;
   if (!track) return { error: 'no video track; create one with edit_track first' };
   const startFrame = typeof entry.fromFrame === 'number'
     ? entry.fromFrame

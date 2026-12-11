@@ -5,8 +5,58 @@ import { transitionAssetId } from './library-catalog';
 import { describeClip, findItem, type OpResult } from './edit-item-shared';
 import { replaceTimelineItemAsset } from './edit-item-pool-replacement';
 
+const ADD_PLANS: ReadonlySet<string> = new Set(['addAudio', 'addMg', 'addMedia', 'addText', 'addSolid']);
+
+/**
+ * The reducer can nudge a clip into the nearest gap, or ignore a change it cannot
+ * make, without saying so. Report what is actually on the timeline, and turn a
+ * change that did not happen into an error so the batch is discarded.
+ */
 export function commitPlan(ctx: AgentContext, plan: OpResult, ripple = false): OpResult {
   if (!plan.ok || plan.error) return plan;
+  const name = String(plan.plan);
+  if (ADD_PLANS.has(name)) return verifyAdd(ctx, plan, () => dispatchPlan(ctx, plan, ripple));
+  const result = dispatchPlan(ctx, plan, ripple);
+  return name === 'genericUpdate' && !result.error ? verifyUpdate(ctx, plan, result) : result;
+}
+
+function verifyAdd(ctx: AgentContext, plan: OpResult, commit: () => OpResult): OpResult {
+  const before = new Set(ctx.getState().items.map((item) => item.id));
+  const result = commit();
+  if (result.error) return result;
+  const added = ctx.getState().items.filter((item) => !before.has(item.id));
+  const item = added.find((candidate) => candidate.track === plan.track) ?? added[0];
+  if (!item) return { error: `clip was not placed on track ${String(plan.track)} (is the track locked?)` };
+  const actual = { itemId: item.id, track: item.track, startFrame: item.startFrame, durationInFrames: item.durationInFrames };
+  const moved = typeof plan.startFrame === 'number' && item.startFrame !== plan.startFrame;
+  const warning = moved
+    ? { warning: `requested frame ${String(plan.startFrame)} was occupied; the clip is at frame ${item.startFrame}` }
+    : {};
+  return result.placed
+    ? { ...result, ...warning, placed: { ...(result.placed as object), ...actual } }
+    : { ...result, ...warning, ...actual };
+}
+
+function verifyUpdate(ctx: AgentContext, plan: OpResult, result: OpResult): OpResult {
+  const item = findItem(ctx.getState().items, plan.itemId);
+  if (!item) return result;
+  if (plan.speed !== undefined && (item.playbackRate ?? 1) !== plan.speed) {
+    return { error: `speed ${String(plan.speed)} was not applied: a locked track, or the next clip on the track leaves no room for the new length` };
+  }
+  if (plan.track !== undefined && item.track !== plan.track) {
+    return { error: `clip was not moved to track ${String(plan.track)} (locked, or no room)` };
+  }
+  const moved = plan.startFrame !== undefined && item.startFrame !== plan.startFrame;
+  return {
+    ...result,
+    track: item.track,
+    startFrame: item.startFrame,
+    durationInFrames: item.durationInFrames,
+    ...(moved ? { warning: `requested frame ${String(plan.startFrame)} was not free; the clip is at frame ${item.startFrame}` } : {}),
+  };
+}
+
+function dispatchPlan(ctx: AgentContext, plan: OpResult, ripple: boolean): OpResult {
   const name = String(plan.plan);
   if (['setZoom', 'addEffect', 'updateEffect', 'setEffects', 'clearZoom'].includes(name)) {
     return commitVisualPlan(ctx, plan);
