@@ -115,6 +115,13 @@ const ROUTING_GROUPS: readonly RoutingGroup[] = [
   },
   {
     requestKeywords: [
+      'library', 'meme', 'reaction', 'sound effect', 'sfx', 'music', 'bgm', 'sticker', 'overlay',
+      'whoosh', 'attribution', 'licence', 'license', 'credit', '素材库', '音效', '配乐',
+    ],
+    tools: ['search_library_assets', 'import_library_assets', 'list_library_attributions'],
+  },
+  {
+    requestKeywords: [
       'publish', 'post to', 'post on', 'post it', 'share to', 'upload to', 'upload-post',
       '发布', '发到', '上传到',
     ],

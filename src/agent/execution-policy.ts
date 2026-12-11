@@ -41,10 +41,11 @@ const READ_TOOLS = new Set([
   'read_agent_artifact', 'ToolSearch', 'track_progress', 'track_export', 'track_social_publish',
   'inspect_color', 'analyze_music', 'inspect_music', 'music_edit_plan', 'music_image_plan', 'probe_media',
   'analyze_scene_quality', 'report_user_friction', 'get_editor_url',
+  'search_library_assets', 'list_library_attributions',
 ]);
 const PERSISTENT_LOCAL_TOOLS = new Set([
   'download_media', 'push_asset', 'import_url_asset', 'import_media',
-  'import_asset', 'import_assets', 'import_folder',
+  'import_asset', 'import_assets', 'import_folder', 'import_library_assets',
   'finalize_uploaded_asset', 'install_skill', 'run_skill_script',
   'manage_skill', 'manage_template', 'manage_versions', 'manage_project',
   'create_project', 'duplicate_project', 'delete_project', 'restore_project',

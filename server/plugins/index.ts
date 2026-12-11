@@ -53,6 +53,7 @@ import { xaiOauthPlugin } from "./xai-oauth.ts";
 import { llmProxyPlugin } from "./llm-proxy.ts";
 import { agentRunsPlugin } from "../agent-runs/routes.ts";
 import { localMediaPlugin } from "./local-media.ts";
+import { assetLibraryPlugin } from "./asset-library.ts";
 import { resourcePreviewPlugin } from "./resource-preview.ts";
 import { getKey } from "../keystore.ts";
 
@@ -71,6 +72,7 @@ export function serverPlugins(options: { projectStoreHttp?: boolean } = {}): Plu
     xaiOauthPlugin(),
     agentRunsPlugin(),
     localMediaPlugin(),
+    assetLibraryPlugin(),
     skillFilesPlugin(),
     skillInstallPlugin(),
     skillExecPlugin(),

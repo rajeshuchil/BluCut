@@ -1,6 +1,8 @@
 import type { ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 import { searchFirecrawl } from './stock-firecrawl.ts';
+import { APPROVED_LICENCES, classifyCreativeCommonsUrl } from '../../shared/asset-library/licence-policy.ts';
+import { freesoundFilter } from '../asset-library/sources/freesound.ts';
 export { parseFirecrawlImages, parseFirecrawlVideos } from './stock-firecrawl.ts';
 
 export interface StockPluginOptions {
@@ -26,6 +28,40 @@ export interface StockResult {
   height?: number;
   author?: string;
   durationSeconds?: number;
+  /** Licence of this result, from the platform licence or the item's own licence (Freesound). */
+  licence?: StockLicence;
+  /** The item's page on the platform, when known. */
+  sourceUrl?: string;
+}
+
+export interface StockLicence {
+  id: string;
+  name: string;
+  url: string;
+  commercialUse: boolean;
+  modification: boolean;
+  attributionRequired: boolean;
+}
+
+/** Pexels, Pixabay and Unsplash content is covered by one platform licence each. */
+const PLATFORM_LICENCES: Partial<Record<StockPlatform, keyof typeof APPROVED_LICENCES>> = {
+  pexels: 'PEXELS-LICENSE',
+  pixabay: 'PIXABAY-CONTENT-LICENSE',
+  unsplash: 'UNSPLASH-LICENSE',
+};
+
+function stockLicence(id: keyof typeof APPROVED_LICENCES): StockLicence {
+  const terms = APPROVED_LICENCES[id];
+  return {
+    id: terms.id, name: terms.name, url: terms.url,
+    commercialUse: terms.commercialUse, modification: terms.modification, attributionRequired: terms.attributionRequired,
+  };
+}
+
+function withPlatformLicence(result: StockResult): StockResult {
+  if (result.licence) return result;
+  const id = PLATFORM_LICENCES[result.platform];
+  return id ? { ...result, licence: stockLicence(id) } : result;
 }
 
 export interface StockSearchRequest {
@@ -285,12 +321,21 @@ async function searchUnsplash(
 }
 
 interface FreesoundHit {
+  id?: number;
   name: string;
   username: string;
   duration: number;
+  license?: string;
+  url?: string;
   previews?: { 'preview-hq-mp3'?: string; 'preview-lq-mp3'?: string };
 }
 
+/**
+ * Freesound search restricted to CC0 and CC BY on the API side
+ * (filter=license:"Creative Commons 0" OR license:"Attribution"), and every
+ * returned `license` URL is classified again: NonCommercial, Sampling+ or
+ * unknown licences are dropped even if the filter let them through.
+ */
 async function searchFreesound(
   fetchImpl: FetchLike,
   apiKey: string,
@@ -301,19 +346,24 @@ async function searchFreesound(
   const params = new URLSearchParams({
     query,
     page_size: String(limit),
-    fields: 'name,username,duration,previews',
+    fields: 'id,name,username,duration,previews,license,url',
     token: apiKey,
+    filter: freesoundFilter(musicOnly ? 'tag:music' : undefined),
   });
-  if (musicOnly) params.set('filter', 'tag:music');
   const res = await fetchImpl(`https://freesound.org/apiv2/search/text/?${params.toString()}`);
   if (!res.ok) throw new Error(`Freesound search failed (${res.status})`);
   const body = await res.json() as { results?: FreesoundHit[] };
   return (body.results ?? []).map((hit): StockResult | null => {
     const mediaUrl = hit.previews?.['preview-hq-mp3'] ?? hit.previews?.['preview-lq-mp3'];
-    return mediaUrl ? {
+    if (!mediaUrl || !hit.license) return null;
+    const classification = classifyCreativeCommonsUrl(hit.license);
+    if (classification.status !== 'approved') return null;
+    return {
       platform: 'freesound', kind: 'audio', previewUrl: mediaUrl, importUrl: mediaUrl,
       author: hit.username || hit.name, durationSeconds: hit.duration,
-    } : null;
+      licence: stockLicence(classification.licence.id),
+      ...(hit.url ? { sourceUrl: hit.url } : {}),
+    };
   }).filter((result): result is StockResult => result !== null);
 }
 
@@ -400,7 +450,7 @@ export async function searchStockMedia(
   const searchedPlatforms = [...new Set(jobs.flatMap((job) => job.platforms))];
   return {
     configured: jobs.length > 0,
-    results: dedupeStockResults(results),
+    results: dedupeStockResults(results).map(withPlatformLicence),
     warnings: [...new Set(warnings)],
     searchedPlatforms,
   };

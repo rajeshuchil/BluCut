@@ -5458,6 +5458,90 @@
       }
     },
     {
+      "name": "search_library_assets",
+      "description": "Search the user's local, licence-verified asset library (memes/reaction images, illustrations, sound effects, background music, overlays, stickers, stock video, gaming graphics) in natural language, e.g. \"funny reaction to a mistake\", \"short dramatic sound effect\", \"suspenseful background music\". Returns ONLY approved assets (CC0, verified public domain, or CC BY with attribution recorded), each with its licence, creator, source URL and attribution text. Results never include unverified internet media; if nothing fits, say so instead of substituting other content. Assets already in the project are flagged inProject so you can avoid repeats. Then call import_library_assets with the chosen ids.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "What the moment needs: emotion, joke context, sound or visual."
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "reaction-images",
+              "funny-illustrations",
+              "meme-templates",
+              "sound-effects",
+              "background-music",
+              "transitions",
+              "overlays",
+              "stickers-vfx",
+              "stock-video",
+              "gaming-graphics"
+            ],
+            "description": "Optional category filter."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "image",
+              "gif",
+              "video",
+              "audio"
+            ],
+            "description": "Optional media type filter."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Default 8."
+          },
+          "excludeInProject": {
+            "type": "boolean",
+            "description": "Hide assets already imported into this project (default false; they are flagged instead)."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    },
+    {
+      "name": "import_library_assets",
+      "description": "Import approved assets from the local asset library into the media pool by library id (from search_library_assets). Files are referenced in place (not copied). The server re-checks each asset's licence approval and file integrity first. Each imported pool asset keeps its licence provenance (source, creator, licence, attribution text). Place the returned pool asset ids on the timeline with the normal editing tools.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 3
+            },
+            "description": "Library asset ids."
+          }
+        },
+        "required": [
+          "ids"
+        ]
+      }
+    },
+    {
+      "name": "list_library_attributions",
+      "description": "List the licence and attribution lines for every library asset in the open project, and whether each is used on the timeline. CC BY assets require their attribution line in the video description; CC0/public-domain credits are optional.",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
       "name": "import_timeline",
       "description": "Import a Final Cut Pro / DaVinci Resolve FCPXML 1.x project or a CMX 3600 EDL into a new editable OpenChatCut timeline. The new timeline runs at the project frame rate; a sequence or list at another rate is converted, rounding cut points to the nearest frame. FCPXML times are converted to the new timeline through the sequence tcStart and every enclosing clip, gap, connected clip or storyline (lanes), compound clip (ref-clip), sync-clip, multicam clip (active angle) and audition (active pick), including rate conform and retime speed; source in-points are measured from each file's own start timecode. EDL events are placed from the list's record start: the hour boundary (e.g. 01:00:00:00) when the first record-in is within a minute of it, otherwise the first record-in, or startTimecode when given. EDLs do not record their frame rate: fps defaults to the current timeline's (29.97/59.94 for drop-frame lists). Referenced files must already exist in the current media pool; matching uses asset id, original path, source path, source filename, and asset name. Unresolved or ambiguous media aborts the import without changing the project. Titles, generators, captions, transitions, effects, disabled clips, and audio of a video file that its video clip cannot carry are not imported; the result lists every skipped element with its reason and warns about approximations.",
       "input_schema": {

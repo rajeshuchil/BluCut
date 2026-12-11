@@ -1,4 +1,5 @@
 import type { TranscriptCarrier } from '../transcript/types.js';
+import type { LibraryAssetProvenance } from '../../shared/asset-library/types.js';
 
 /** An imported media file in the project's media pool. */
 export type MediaAssetKind = 'video' | 'image' | 'audio' | 'motion-graphic' | 'gif' | 'svg' | 'document' | 'file';
@@ -65,6 +66,12 @@ export interface MediaAsset extends TranscriptCarrier {
   transcribeStatus?: AssetTranscribeStatus;
   /** last ASR failure reason (transcribeStatus='failed'), for the pool badge tooltip. */
   transcribeError?: string;
+  /**
+   * Licence provenance when the asset came from the local asset library:
+   * source, creator, verified licence and the attribution text to publish.
+   * Travels with the asset so every timeline use stays traceable.
+   */
+  readonly libraryAsset?: LibraryAssetProvenance;
 }
 
 /** Source replacement metadata. Presence of optional keys distinguishes preserve from explicit clearing. */

@@ -17,6 +17,7 @@ import { MEDIA_POOL_TOOL_NAMES, MEDIA_POOL_TOOL_SCHEMAS } from './tools/schemas/
 import { TRACK_TOOL_NAMES, TRACK_TOOL_SCHEMAS } from './tools/schemas/track-tools';
 import { DESIGN_TOOL_NAMES, DESIGN_TOOL_SCHEMAS } from './tools/schemas/design-tools';
 import { STOCK_TOOL_NAMES, STOCK_TOOL_SCHEMAS } from './tools/schemas/stock-tools';
+import { ASSET_LIBRARY_TOOL_NAMES, ASSET_LIBRARY_TOOL_SCHEMAS } from './tools/asset-library-tools';
 import { CAPTIONS_TOOL_NAMES, CAPTIONS_TOOL_SCHEMAS } from './tools/schemas/captions-tools';
 import { CAPTION_AVOIDANCE_TOOL_NAMES, CAPTION_AVOIDANCE_TOOL_SCHEMAS } from './tools/caption-avoidance-tools';
 import { PLACE_GRAPHICS_TOOL_NAMES, PLACE_GRAPHICS_TOOL_SCHEMAS } from './tools/placement-tools';
@@ -187,6 +188,8 @@ export const TOOL_SCHEMAS: AgentToolSchema[] = [
   // Cached Beat This + CLAP inspection, deterministic rhythm edit planning, and one-batch video splitting.
   ...MUSIC_INTELLIGENCE_TOOL_SCHEMAS,
   ...AGENT_PATH_IMPORT_SCHEMAS,
+  // Local licence-verified asset library: approved-only search, import by id, attributions.
+  ...ASSET_LIBRARY_TOOL_SCHEMAS,
   ...TIMELINE_IMPORT_TOOL_SCHEMAS,
   // Optional advisory review of multi-scene plans; it has no runtime enforcement role.
   ...SCENE_QUALITY_TOOL_SCHEMAS,
@@ -283,6 +286,9 @@ const EXECUTOR_GROUPS: ReadonlyArray<readonly [ReadonlySet<string>, ToolExecutor
   [AGENT_PATH_IMPORT_TOOL_NAMES, async () => (
     await import('./tools/agent-path-import-tools')
   ).execAgentPathImportTool],
+  [ASSET_LIBRARY_TOOL_NAMES, async () => (
+    await import('./tools/asset-library-tools')
+  ).execAssetLibraryTool],
   [TIMELINE_IMPORT_TOOL_NAMES, async () => (
     await import('./tools/timeline-import-tools')
   ).execTimelineImportTool],

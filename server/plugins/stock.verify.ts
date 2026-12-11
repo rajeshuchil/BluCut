@@ -58,9 +58,19 @@ function createProviderFetch(calls: FetchCall[], failPexels = false): typeof fet
       }] });
     }
     if (url.hostname === 'freesound.org') {
+      // The API filter should already exclude NC, but each returned licence is
+      // still checked: the NC result below must be dropped.
       return json({ results: [{
-        name: 'Ambient Loop', username: 'Sound Author', duration: 12,
+        id: 1, name: 'Ambient Loop', username: 'Sound Author', duration: 12, url: 'https://freesound.org/people/author/sounds/1/',
+        license: 'http://creativecommons.org/publicdomain/zero/1.0/',
         previews: { 'preview-hq-mp3': 'https://cdn.example/ambient.mp3' },
+      }, {
+        id: 2, name: 'NC Loop', username: 'Other Author', duration: 9, url: 'https://freesound.org/people/other/sounds/2/',
+        license: 'https://creativecommons.org/licenses/by-nc/4.0/',
+        previews: { 'preview-hq-mp3': 'https://cdn.example/nc.mp3' },
+      }, {
+        id: 3, name: 'Unknown Loop', username: 'Third Author', duration: 9,
+        previews: { 'preview-hq-mp3': 'https://cdn.example/unknown.mp3' },
       }] });
     }
     throw new Error(`unexpected request: ${url}`);
@@ -121,7 +131,16 @@ const musicResponse = await searchStockMedia(allKeys, {
 }, createProviderFetch(musicCalls));
 assert.equal(musicResponse.results[0]?.kind, 'audio');
 assert.equal(musicCalls[0]?.url.searchParams.get('query'), 'piano ambient');
-assert.equal(musicCalls[0]?.url.searchParams.get('filter'), 'tag:music');
+assert.equal(musicCalls[0]?.url.searchParams.get('filter'), '(license:"Creative Commons 0" OR license:"Attribution") tag:music');
+assert.deepEqual(musicResponse.results.map((result) => result.importUrl), ['https://cdn.example/ambient.mp3'], 'NC and unlicensed Freesound results are dropped');
+assert.equal(musicResponse.results[0]?.licence?.id, 'CC0-1.0');
+assert.ok(allResponse.results.every((result) => result.licence?.commercialUse === true && result.licence.modification === true), 'every stock result carries an approved licence');
+const sfxCalls: FetchCall[] = [];
+await searchStockMedia(allKeys, { query: 'boing', kind: 'audio', platforms: 'freesound' }, createProviderFetch(sfxCalls));
+assert.equal(sfxCalls[0]?.url.searchParams.get('filter'), '(license:"Creative Commons 0" OR license:"Attribution")', 'licence filter is sent even without tag:music');
+const noKeys = await searchStockMedia({}, { query: 'boing', kind: 'any' }, createProviderFetch([]));
+assert.equal(noKeys.configured, false, 'missing keys are reported, not thrown');
+assert.deepEqual(noKeys.results, []);
 
 const legacyCalls: FetchCall[] = [];
 await searchStockMedia(allKeys, {
