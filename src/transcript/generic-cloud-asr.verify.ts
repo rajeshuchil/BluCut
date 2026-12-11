@@ -73,6 +73,34 @@ try {
     { languageCode: 'it' },
   );
 
+  const groqQueryLanguages: Array<string | null> = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === '/media/uploads/hindi.wav') {
+      return new Response(new Blob(['hindi-audio'], { type: 'audio/wav' }));
+    }
+    const query = new URL(url, 'http://localhost').searchParams;
+    assert.equal(query.get('provider'), 'groq');
+    groqQueryLanguages.push(query.get('language'));
+    assert.equal(await requestBody(init).text(), 'hindi-audio');
+    return Response.json({ text: 'नमस्ते', words: [], utterances: [] });
+  };
+  await genericCloudTranscribePath(
+    'groq',
+    '/media/uploads/hindi.wav',
+    async () => undefined,
+    undefined,
+    { languageCode: 'hi' },
+  );
+  await genericCloudTranscribePath(
+    'groq',
+    '/media/uploads/hindi.wav',
+    async () => undefined,
+    undefined,
+    { languageCode: 'auto' },
+  );
+  assert.deepEqual(groqQueryLanguages, ['hi', 'auto']);
+
   resetMediaBlobMemory();
   await putMediaBlob('/media/uploads/cached.wav', new Blob(['cached-audio'], { type: 'audio/wav' }));
   let postedCachedBody = '';

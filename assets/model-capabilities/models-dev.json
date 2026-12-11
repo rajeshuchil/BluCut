@@ -2385,6 +2385,19 @@
         "reasoning": true,
         "reasoningEfforts": []
       },
+      "glm-4.6v-flash": {
+        "contextWindowTokens": 128000,
+        "maxInputTokens": null,
+        "maxOutputTokens": 32768,
+        "input": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supportsTools": true,
+        "reasoning": true,
+        "reasoningEfforts": []
+      },
       "glm-4.7": {
         "contextWindowTokens": 204800,
         "maxInputTokens": null,

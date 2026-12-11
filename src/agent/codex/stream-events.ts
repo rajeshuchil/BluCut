@@ -14,7 +14,7 @@ import {
   harnessContextForModelRound,
   type HarnessToolExecutionContext,
 } from '../harness-context';
-import { describeImageWithVision } from '../vision';
+import { describeImageWithVision, visionProvenance } from '../vision';
 import { getActiveAgentModelChoice } from '../model-selection';
 import { resolveVisionModel } from '../visionConfig';
 import { submitCodexToolResult } from './client';
@@ -204,7 +204,7 @@ async function describeToolImages(execution: CodexToolExecution): Promise<CodexT
   const { __images, ...rest } = result;
   return {
     ...execution,
-    result: preservingArtifactRef(result, { ...rest, visualSummary: description }),
+    result: preservingArtifactRef(result, { ...rest, visualSummary: description, visualSummarySource: visionProvenance(vision) }),
   };
 }
 

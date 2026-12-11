@@ -68,8 +68,40 @@ try {
     () => assertTranscriptionProviderConfigured({ ...options, cartesiaModel: 'ink-2' }, 'cartesia'),
     /streaming-only/,
   );
+
+  // Groq: explicit 'hi' passes language=hi; 'auto' omits language parameter.
+  let groqLanguagesSeen: Array<FormDataEntryValue | null> = [];
+  globalThis.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    assert.equal(url, 'https://api.groq.test/openai/v1/audio/transcriptions');
+    const body = init?.body;
+    assert.ok(body instanceof FormData, 'Groq transcription must use multipart audio upload');
+    assert.equal(body.get('model'), 'whisper-large-v3-turbo');
+    groqLanguagesSeen.push(body.get('language'));
+    return Response.json({
+      text: 'नमस्ते',
+      language: 'hi',
+      duration: 0.4,
+      x_groq: { id: 'req_test' },
+      words: [{ word: 'नमस्ते', start: 0, end: 0.4 }],
+    });
+  };
+
+  await transcribeCloudAudio(options, {
+    provider: 'groq',
+    audio: new TextEncoder().encode('audio-bytes'),
+    language: 'hi',
+    diarize: false,
+  });
+  await transcribeCloudAudio(options, {
+    provider: 'groq',
+    audio: new TextEncoder().encode('audio-bytes'),
+    language: 'auto',
+    diarize: false,
+  });
+  assert.deepEqual(groqLanguagesSeen, ['hi', null]);
 } finally {
   globalThis.fetch = originalFetch;
 }
 
-console.log('transcription.verify: ok (Mistral AI SDK compatibility route + provider guards)');
+console.log('transcription.verify: ok (Mistral & Groq AI SDK routes + provider guards)');

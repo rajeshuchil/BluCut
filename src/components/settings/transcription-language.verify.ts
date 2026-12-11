@@ -13,13 +13,27 @@ function transcriptionLanguageOptions(pageFields: readonly { name: string; optio
 
 for (const page of TRANSCRIPTION_SETTINGS_GROUP.vendors) {
   const options = transcriptionLanguageOptions(page.fields);
-  for (const language of ['it', 'ru', 'pt']) {
+  for (const language of ['auto', 'it', 'ru', 'pt', 'hi']) {
     assert.ok(
       options.some((option) => option.value === language),
       `${page.key} must offer ${language} transcription`,
     );
   }
 }
+
+const groqPage = TRANSCRIPTION_SETTINGS_GROUP.vendors.find((page) => page.key === 'transcription/groq');
+assert.ok(groqPage, 'Groq transcription page must exist');
+const groqLanguages = transcriptionLanguageOptions(groqPage.fields);
+assert.deepEqual(
+  groqLanguages.find((option) => option.value === 'hi'),
+  { value: 'hi', label: 'Hindi' },
+  'Groq must offer Hindi with label Hindi and value hi',
+);
+assert.deepEqual(
+  groqLanguages.find((option) => option.value === 'auto'),
+  { value: 'auto', label: 'Auto Detect' },
+  'Groq must offer Auto Detect with value auto',
+);
 
 assert.ok(
   transcriptionLanguageOptions(localAsrPage.fields).some((option) => option.value === 'it'),

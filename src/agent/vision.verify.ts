@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { resolveVisionModel, type VisionModelConfig } from './visionConfig';
-import { maybeDescribeFramesResult } from './vision';
+import { describeConcurrency, maybeDescribeFramesResult, visionProvenance } from './vision';
 import type { AgentModelChoice } from './model-selection';
 import type { ModelCapabilities } from '../../shared/model-capabilities';
 
@@ -74,5 +74,14 @@ assert.equal(await unchanged(null, () => choice(false)), true);
 // Result without images is returned even when vision IS configured.
 const noImages = { ok: true };
 assert.equal(await maybeDescribeFramesResult(noImages, 'qa-evidence', undefined, () => choice(false)), noImages);
+
+// GLM keys (Z.ai free tier) allow one request at a time: describe serially.
+const glmVision = { provider: 'glm', model: 'glm-4.6v-flash', openAiApiMode: 'chat' } as const;
+assert.equal(describeConcurrency(glmVision as never), 1, 'GLM vision descriptions run one at a time');
+assert.equal(describeConcurrency({ ...glmVision, provider: 'openai' } as never), 4, 'other providers keep the batch limit');
+// Described images say who saw them, so the main model never claims first-hand sight.
+const provenance = visionProvenance(glmVision as never);
+assert.match(provenance, /glm\/glm-4\.6v-flash/);
+assert.match(provenance, /did not receive the image/);
 
 console.log('vision.verify: ok (resolve + short-circuit paths)');

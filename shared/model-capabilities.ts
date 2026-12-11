@@ -256,7 +256,14 @@ export function listVisionModels(
   const catalog = catalogProviders[catalogProviderId(provider)] ?? {};
   const ids = Object.keys(catalog).filter((id) => (catalog[id]?.input ?? []).includes('image'));
   if (ids.length === 0 && provider !== 'ollama' && provider !== 'lmstudio') return [];
-  if (configuredModel && !ids.includes(configuredModel)) return [...ids, configuredModel];
+  if (configuredModel && !ids.includes(configuredModel)) {
+    // Keep custom/local ids selectable, but never offer a model the catalog
+    // knows is text-only (e.g. the text-only main model GLM-4.7-Flash): the
+    // bypass would send it images and every description would fail.
+    const images = resolveModelCapabilities({ backend: 'api', provider, modelId: configuredModel }).supportsImages;
+    if (images.source === 'catalog' && !images.value) return ids;
+    return [...ids, configuredModel];
+  }
   return ids;
 }
 
@@ -265,12 +272,18 @@ export function resolveModelCapabilities(
   records: readonly ModelCapabilityOverride[] = [],
 ): ModelCapabilities {
   // Snapshot model ids (e.g. qwen3.7-plus-2026-05-26) share the base model's
-  // catalog entry: match exact first, then the longest `base-` prefix.
+  // catalog entry: match exact first, then the longest `base-` prefix. Both
+  // fall back to a case-insensitive comparison, because provider consoles
+  // display ids such as "GLM-4.7-Flash" that the catalog stores lowercased.
   const catalog = catalogProviders[catalogProviderId(identity.provider, identity.modelId)] ?? {};
+  const lowerModelId = identity.modelId.toLowerCase();
   const model = catalog[identity.modelId]
     ?? (() => {
-      const snapshotBase = Object.keys(catalog)
-        .filter((id) => identity.modelId.startsWith(`${id}-`))
+      const ids = Object.keys(catalog);
+      const caseInsensitive = ids.find((id) => id.toLowerCase() === lowerModelId);
+      if (caseInsensitive) return catalog[caseInsensitive];
+      const snapshotBase = ids
+        .filter((id) => lowerModelId.startsWith(`${id.toLowerCase()}-`))
         .sort((a, b) => b.length - a.length)[0];
       return snapshotBase ? catalog[snapshotBase] : undefined;
     })();

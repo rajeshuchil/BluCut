@@ -29,6 +29,19 @@ Never invent details; if something is unreadable or uncertain, say so explicitly
 const VISION_TIMEOUT_MS = 30_000;
 const VISION_MAX_OUTPUT_TOKENS = 1024;
 const DESCRIBE_CONCURRENCY = 4;
+// Zhipu / Z.ai GLM keys are commonly limited to one concurrent request per
+// model (always on the free flash models); parallel descriptions only 429.
+const SERIAL_VISION_PROVIDERS: ReadonlySet<string> = new Set(['glm']);
+
+export function describeConcurrency(vision: VisionModelRef): number {
+  return SERIAL_VISION_PROVIDERS.has(vision.provider) ? 1 : DESCRIBE_CONCURRENCY;
+}
+
+/** Provenance for described images: the main model never saw the pixels. */
+export function visionProvenance(vision: VisionModelRef): string {
+  return `Text description written by the separate vision model ${vision.provider}/${vision.model}; `
+    + 'the main model did not receive the image itself. Treat it as second-hand and possibly incomplete.';
+}
 
 const IMAGE_OMITTED_FALLBACK =
   'Visual attachment omitted: the vision model could not describe it.';
@@ -112,7 +125,7 @@ async function describedPart(
 ): Promise<UserPart> {
   try {
     const description = await describeImageWithVision(vision, image, 'user-attachment', signal);
-    return { type: 'text', text: `[图片内容] ${description}` };
+    return { type: 'text', text: `[图片内容] ${description}\n(${visionProvenance(vision)})` };
   } catch {
     return { type: 'text', text: IMAGE_OMITTED_FALLBACK };
   }
@@ -149,12 +162,14 @@ export async function describeImagesForTextModel(
       result.push(message);
       continue;
     }
-    const replacements: Array<Promise<UserPart>> = [];
-    for (let index = 0; index < images.length; index += DESCRIBE_CONCURRENCY) {
-      const batch = images.slice(index, index + DESCRIBE_CONCURRENCY);
-      replacements.push(...batch.map(({ image }) => describedPart(image, vision, signal)));
+    // Await each batch before starting the next so the limit really bounds
+    // in-flight requests (free tiers such as Z.ai's allow one at a time).
+    const limit = describeConcurrency(vision);
+    const described: UserPart[] = [];
+    for (let index = 0; index < images.length; index += limit) {
+      const batch = images.slice(index, index + limit);
+      described.push(...await Promise.all(batch.map(({ image }) => describedPart(image, vision, signal))));
     }
-    const described = await Promise.all(replacements);
     let at = 0;
     const rebuilt: UserPart[] = [];
     for (const part of message.content) {
@@ -198,5 +213,5 @@ export async function maybeDescribeFramesResult(
   ).catch(() => null);
   if (!description) return result;
   const { __images, ...rest } = record;
-  return { ...rest, visualSummary: description };
+  return { ...rest, visualSummary: description, visualSummarySource: visionProvenance(vision) };
 }

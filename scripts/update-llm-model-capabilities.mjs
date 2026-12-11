@@ -153,6 +153,22 @@ const RUNCRATE_MODELS = {
     reasoningEfforts: [],
   },
 };
+// Z.ai models that models.dev's zhipuai provider does not list yet. Merged
+// only where upstream has no entry, so an upstream record always wins.
+// glm-4.6v-flash: free vision model on api.z.ai (docs.z.ai pricing); limits
+// copied from its glm-4.6v sibling. It makes the vision bypass usable with
+// the same GLM key as a text-only main model such as glm-4.7-flash.
+const GLM_EXTRA_MODELS = {
+  'glm-4.6v-flash': {
+    contextWindowTokens: 128000,
+    maxInputTokens: null,
+    maxOutputTokens: 32768,
+    input: ['text', 'image', 'video'],
+    supportsTools: true,
+    reasoning: true,
+    reasoningEfforts: [],
+  },
+};
 const OUTPUT_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
   '../assets/model-capabilities/models-dev.json',
@@ -205,6 +221,11 @@ for (const [localId, upstreamId] of Object.entries(PROVIDERS)) {
       .map(([modelId, model]) => [modelId, normalizeModel(model)]),
   );
 }
+
+providers.glm = Object.fromEntries(
+  Object.entries({ ...GLM_EXTRA_MODELS, ...providers.glm })
+    .sort(([left], [right]) => left.localeCompare(right)),
+);
 
 const catalog = {
   version: 1,

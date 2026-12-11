@@ -18,6 +18,7 @@ const COMMON_TRANSCRIPTION_FIELDS: readonly SettingsField[] = [
     kind: 'select',
     defaultLabel: '中文（zh）',
     options: [
+      { value: 'auto', label: 'Auto Detect' },
       { value: 'zh', label: '中文（zh）' },
       { value: 'en', label: '英语（en）' },
       { value: 'it', label: '意大利语（it）' },
@@ -28,6 +29,7 @@ const COMMON_TRANSCRIPTION_FIELDS: readonly SettingsField[] = [
       { value: 'de', label: '德语（de）' },
       { value: 'ru', label: '俄语（ru）' },
       { value: 'pt', label: '葡萄牙语（pt）' },
+      { value: 'hi', label: 'Hindi' },
     ],
   },
   {

@@ -27,6 +27,27 @@ assert.equal(snapshot.supportsImages.value, true, 'snapshot inherits image suppo
 const ambiguous = resolveModelCapabilities(identity('qwen', 'qwen3-235b-a22b-2507'));
 assert.equal(ambiguous.contextWindowTokens.source, 'catalog', 'prefix matching finds the base entry');
 
+// Provider consoles show display-cased ids ("GLM-4.7-Flash"); the catalog key
+// is lowercase. Casing must not demote a tool-capable model to the fallback.
+const displayCased = resolveModelCapabilities(identity('glm', 'GLM-4.7-Flash'));
+const canonical = resolveModelCapabilities(identity('glm', 'glm-4.7-flash'));
+assert.deepEqual(displayCased, canonical, 'display-cased GLM id resolves to the same catalog entry');
+assert.equal(displayCased.supportsTools.value, true, 'GLM-4.7-Flash supports tools');
+assert.equal(displayCased.supportsTools.source, 'catalog', 'tools come from the catalog, not the fallback');
+assert.equal(displayCased.contextWindowTokens.value, 200_000, 'GLM-4.7-Flash keeps its real 200k window');
+assert.equal(displayCased.supportsImages.value, false, 'GLM-4.7-Flash stays text-only');
+// The vision picker offers Z.ai's free vision model, and does not offer the
+// configured text-only main model as a "vision" choice.
+const glmVision = listVisionModels('glm', 'GLM-4.7-Flash');
+assert.ok(glmVision.includes('glm-4.6v-flash'), 'glm-4.6v-flash is selectable for the vision bypass');
+assert.ok(!glmVision.includes('GLM-4.7-Flash'), 'a catalog text-only main model is not offered for vision');
+assert.equal(resolveModelCapabilities(identity('glm', 'glm-4.6v-flash')).supportsImages.value, true);
+assert.ok(listVisionModels('glm', 'my-custom-glm-vision').includes('my-custom-glm-vision'),
+  'unknown custom ids stay selectable');
+assert.ok(listVisionModels('ollama', 'llava:7b').includes('llava:7b'), 'local vision ids stay selectable');
+const displayCasedSnapshot = resolveModelCapabilities(identity('qwen', 'Qwen3.7-Plus-2026-05-26'));
+assert.equal(displayCasedSnapshot.contextWindowTokens.source, 'catalog', 'snapshot prefix match ignores case');
+
 // Unknown ids still fall back (no crash) with the statistically grounded
 // estimate, marked estimated so the UI can prompt for manual adjustment.
 const unknown = resolveModelCapabilities(identity('qwen', 'definitely-not-a-model'));
