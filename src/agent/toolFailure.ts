@@ -43,6 +43,36 @@ export function toolFailureReason(result: unknown): string {
   }
 }
 
+export const MAX_TOOL_FAILURE_DETAIL_CHARS = 1_500;
+const FAILURE_STATUS_FIELDS = new Set(['error', 'message', 'note', 'ok', 'success', 'aborted']);
+
+/**
+ * The failure text the model sees. Handlers return recovery hints next to
+ * `error` (`available` ids, `hint`, `candidates`); flattening the result to the
+ * bare reason dropped them, and the model then guessed ids blindly — one
+ * measured run spent four extra LLM round trips (~30k tokens each) retrying
+ * `manage_effects` with invented ids. Keep the hints, bounded.
+ */
+export function toolFailureMessageForModel(result: unknown): string {
+  const reason = toolFailureReason(result);
+  const record = recordResult(result);
+  if (!record) return reason;
+  const details = Object.fromEntries(
+    Object.entries(record).filter(([key, value]) => !FAILURE_STATUS_FIELDS.has(key) && value !== undefined),
+  );
+  if (!Object.keys(details).length) return reason;
+  let json: string;
+  try {
+    json = JSON.stringify(details);
+  } catch {
+    return reason;
+  }
+  if (json.length > MAX_TOOL_FAILURE_DETAIL_CHARS) {
+    json = `${json.slice(0, MAX_TOOL_FAILURE_DETAIL_CHARS)}…(truncated)`;
+  }
+  return `${reason}\nDetails: ${json}`;
+}
+
 /** A successful retry of the same tool resolves its latest failure. */
 export class ToolFailureTracker {
   readonly #unresolved = new Map<string, string>();

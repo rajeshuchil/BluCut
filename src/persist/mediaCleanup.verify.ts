@@ -1,7 +1,15 @@
 // 素材清理纯逻辑检查:引用做差、级联删的独占判定语义(经内存态 projectStore 走真流程)。
 // 跑法:npx tsx src/persist/mediaCleanup.check.ts(已挂 verify:persist,随 pretest 执行)。
 import assert from 'node:assert/strict';
-import { collectAllUploadRefs, orphanDocIdsToPurge, unreferencedOf } from './mediaCleanup';
+import {
+  asrCacheStem,
+  cleanupCandidatesOf,
+  collectAllUploadRefs,
+  discardUnreferencedUpload,
+  orphanAsrCachesFor,
+  orphanDocIdsToPurge,
+  unreferencedOf,
+} from './mediaCleanup';
 import { createProject, listProjectDocIds, purgeProject } from './projectStore';
 import { kvGet, kvSet } from './sharedKv';
 import { listVersions, saveVersion } from './versionStore';
@@ -85,5 +93,41 @@ import type { ProjectDoc } from '../editor/types';
   assert.deepEqual(await kvGet(`versions:${project.id}`), storedBefore, 'reference collection preserves snapshot bytes');
   assert.ok(!(await collectAllUploadRefs(project.id)).has(futureSrc), 'excluded projects exclude their snapshots too');
   await purgeProject(project.id);
+}
+// ── Priority 4: ASR caches and duplicate uploads ───────────────────────────
+{
+  assert.equal(asrCacheStem('31f8.asr.ogg'), '31f8');
+  assert.equal(asrCacheStem('voice.asr.wav'), 'voice');
+  assert.equal(asrCacheStem('voice.mp3'), null, 'originals are never treated as caches');
+  const files = [
+    { name: 'live.mp4', bytes: 1, mtimeMs: 1 },
+    { name: 'live.asr.ogg', bytes: 1, mtimeMs: 1 },
+    { name: 'gone.asr.ogg', bytes: 1, mtimeMs: 1 },
+    { name: 'stray.mp4', bytes: 1, mtimeMs: 1 },
+  ];
+  const refs = new Set(['/media/uploads/live.mp4']);
+  assert.deepEqual(cleanupCandidatesOf(files, refs).map((f) => f.name), ['gone.asr.ogg', 'stray.mp4'],
+    'a live ASR cache is not offered for deletion; orphan caches and stray uploads still are');
+  assert.deepEqual(orphanAsrCachesFor(['/media/uploads/gone.mp4'], files, refs), ['gone.asr.ogg'],
+    'cascade delete removes the deleted source\'s ASR cache');
+  assert.deepEqual(orphanAsrCachesFor(['/media/uploads/live.mov'], files, refs), [],
+    'a cache whose stem another live source still uses is kept');
+
+  const deleted: string[] = [];
+  const deps = (referenced: string[]) => ({
+    collectRefs: async () => new Set(referenced),
+    deleteFile: async (name: string) => { deleted.push(name); return true; },
+  });
+  assert.equal(await discardUnreferencedUpload('/media/uploads/dup.mp4', deps([])), true);
+  assert.deepEqual(deleted, ['dup.mp4']);
+  assert.equal(await discardUnreferencedUpload('/media/uploads/used.mp4', deps(['/media/uploads/used.mp4'])), false,
+    'a file any project or version references is kept');
+  assert.equal(await discardUnreferencedUpload('/elsewhere/x.mp4', deps([])), false, 'only upload-dir files');
+  assert.equal(await discardUnreferencedUpload('/media/uploads/a.mp4', {
+    collectRefs: async () => { throw new Error('store offline'); },
+    deleteFile: async () => { throw new Error('must not delete'); },
+  }), false, 'uncertainty keeps the file');
+  assert.deepEqual(deleted, ['dup.mp4']);
+  console.log('Priority 4 ASR cache / duplicate upload cleanup: OK');
 }
 console.log('\nmediaCleanup.check: ALL PASSED');

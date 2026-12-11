@@ -7,6 +7,8 @@
 export interface SkillFront {
   name: string;
   description: string;
+  /** Optional `environment:` key; "openchatcut" marks a skill written against this app's own tools. */
+  environment: string;
   body: string;
 }
 
@@ -14,13 +16,13 @@ const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 
 export function parseSkillFrontmatter(raw: string): SkillFront {
   const m = raw.match(FRONTMATTER);
-  if (!m) return { name: '', description: '', body: raw };
+  if (!m) return { name: '', description: '', environment: '', body: raw };
   const [, front, body] = m;
-  return { name: fieldName(front), description: fieldDescription(front), body };
+  return { name: fieldScalar(front, 'name'), description: fieldDescription(front), environment: fieldScalar(front, 'environment'), body };
 }
 
-function fieldName(front: string): string {
-  const m = front.match(/^name:\s*(.*)$/m);
+function fieldScalar(front: string, key: string): string {
+  const m = front.match(new RegExp(`^${key}:\\s*(.*)$`, 'm'));
   return m ? unquote(m[1].trim()) : '';
 }
 

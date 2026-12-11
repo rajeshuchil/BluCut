@@ -4,7 +4,7 @@
 import type { Plugin } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isSafeUploadName, resolveUploadFile } from '../media-dir.ts';
@@ -12,6 +12,7 @@ import { formatTimeLabel, tileContactSheet } from '../frame-grid.ts';
 import { ffmpegBin, ffprobeBin } from '../media-binaries.ts';
 import { resolveHwDecodeArgs } from '../media-acceleration.ts';
 import { ffmpegThreadArgs, spawnMediaProcess } from '../media-process.ts';
+import { TaskLimiter } from '../task-limiter.ts';
 
 const MAX_JSON = 32 * 1024;
 const MAX_SAMPLES = 20;
@@ -116,24 +117,95 @@ export function sampleTimesMs(fromMs: number, toMs: number, count: number): numb
 const SCENE_THRESHOLD = 0.08;
 const SCENE_ANALYSIS_TIMEOUT_MS = 20_000;
 
-/** The moment when the picture changes significantly (milliseconds, ascending order). Returns empty array on failure = caller falls back to uniform sampling.*/
-function sceneChangeTimesMs(input: string, fromMs: number, toMs: number): Promise<number[]> {
+/**
+ * Long ranges are analysed on keyframes only. Measured 2026-12-11 on a
+ * 10-minute 1080p30 H.264 file (8-thread i5-1135G7): full decode at 2 fps took
+ * 30.9 s at ~585 % CPU, overran the 20 s timeout and returned only the
+ * opening of the video; keyframe-only took 0.75 s. At most 20 samples are
+ * drawn, so for ranges this long keyframe granularity (typically 2-8 s)
+ * still finds distinct moments. Short ranges keep the full 2 fps decode.
+ */
+export const SCENE_KEYFRAME_ONLY_MIN_RANGE_MS = 120_000;
+
+export function sceneAnalysisArgs(fromMs: number, toMs: number): { preInput: string[]; filter: string } {
+  const keyframesOnly = toMs - fromMs > SCENE_KEYFRAME_ONLY_MIN_RANGE_MS;
+  return keyframesOnly
+    ? { preInput: ['-skip_frame', 'nokey'], filter: `scale=160:-2,select='gt(scene,${SCENE_THRESHOLD})',showinfo` }
+    : { preInput: [], filter: `scale=160:-2,fps=2,select='gt(scene,${SCENE_THRESHOLD})',showinfo` };
+}
+
+/**
+ * Scene times for unchanged media are reused: the agent often asks for the
+ * same contact sheet again (re-reads after compaction, retries). Keyed by
+ * path + size + mtime + range, so a replaced file is analysed afresh.
+ */
+const SCENE_CACHE_LIMIT = 64;
+const sceneCache = new Map<string, number[]>();
+/** One scene analysis at a time: each one can use most CPU cores. */
+const sceneLimiter = new TaskLimiter(1);
+
+export async function sceneCacheKey(input: string, fromMs: number, toMs: number): Promise<string | null> {
+  try {
+    const info = await stat(input);
+    return `${input}|${info.size}|${info.mtimeMs}|${Math.round(fromMs)}|${Math.round(toMs)}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function cachedSceneChangeTimesMs(
+  input: string,
+  fromMs: number,
+  toMs: number,
+  analyse: (input: string, fromMs: number, toMs: number) => Promise<number[] | null> = sceneChangeTimesMs,
+): Promise<number[]> {
+  const key = await sceneCacheKey(input, fromMs, toMs);
+  const hit = key ? sceneCache.get(key) : undefined;
+  if (hit) {
+    sceneCache.delete(key!);
+    sceneCache.set(key!, hit);
+    return hit;
+  }
+  const times = await sceneLimiter.run(() => analyse(input, fromMs, toMs));
+  if (times === null) return [];
+  if (key) {
+    sceneCache.set(key, times);
+    while (sceneCache.size > SCENE_CACHE_LIMIT) sceneCache.delete(sceneCache.keys().next().value!);
+  }
+  return times;
+}
+
+export function clearSceneCacheForTest(): void {
+  sceneCache.clear();
+}
+
+/**
+ * The moment when the picture changes significantly (milliseconds, ascending
+ * order). Resolves null when analysis failed or timed out (not cached; the
+ * caller falls back to uniform sampling).
+ */
+function sceneChangeTimesMs(input: string, fromMs: number, toMs: number): Promise<number[] | null> {
   return (async () => {
+    const { preInput, filter } = sceneAnalysisArgs(fromMs, toMs);
     const hwDecode = await resolveHwDecodeArgs(ffmpegBin(), undefined);
     return new Promise((resolve) => {
       const times: number[] = [];
     const child = spawnMediaProcess(ffmpegBin(), [
       '-nostdin', '-hide_banner', ...ffmpegThreadArgs(),
       ...hwDecode,
+      ...preInput,
       '-ss', String(Math.max(0, fromMs) / 1000),
       '-t', String(Math.max(0, toMs - fromMs) / 1000),
       '-i', input,
       '-an', '-sn',
-      '-vf', `scale=160:-2,fps=2,select='gt(scene,${SCENE_THRESHOLD})',showinfo`,
+      '-vf', filter,
       '-f', 'null', '-',
     ], { stdio: ['ignore', 'ignore', 'pipe'] });
     let tail = '';
-    const done = (): void => { child.kill('SIGKILL'); resolve(times); };
+    let timedOut = false;
+    // A timed-out analysis only covers the opening of the range: report it as
+    // failed (uniform sampling) rather than caching a lopsided result.
+    const done = (): void => { timedOut = true; child.kill('SIGKILL'); };
     const timer = setTimeout(done, SCENE_ANALYSIS_TIMEOUT_MS);
     child.stderr?.on('data', (chunk: Buffer) => {
       // Streaming analysis of pts_time avoids storing the entire showinfo in memory
@@ -145,8 +217,11 @@ function sceneChangeTimesMs(input: string, fromMs: number, toMs: number): Promis
         if (m) times.push(Math.round(fromMs + Number(m[1]) * 1000));
       }
     });
-    child.on('error', () => { clearTimeout(timer); resolve([]); });
-    child.on('close', () => { clearTimeout(timer); resolve(times); });
+    child.on('error', () => { clearTimeout(timer); resolve(null); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve(timedOut || (code !== 0 && code !== null) ? null : times);
+    });
     });
   })();
 }
@@ -245,7 +320,7 @@ export function extractFramesPlugin(): Plugin {
               : durationMs;
             const count = typeof body.count === 'number' ? body.count : DEFAULT_SAMPLES;
             // Changes are given priority (the fixed camera position will not return N pictures of the same image); analysis failure automatically returns to uniform sampling
-            const scenes = await sceneChangeTimesMs(inputPath, fromMs, toMs);
+            const scenes = await cachedSceneChangeTimesMs(inputPath, fromMs, toMs);
             times = scenes.length
               ? pickDistinctTimes(scenes, fromMs, toMs, count)
               : sampleTimesMs(fromMs, toMs, count);

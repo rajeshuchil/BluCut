@@ -45,4 +45,26 @@ assert.deepEqual(runtimeEvent(event).outcome, {
   kind: 'terminal_failure',
   summary: 'unknown item',
 }, 'the durable runtime ledger preserves the failure outcome');
+
+// Priority 4: recovery hints next to `error` reach the model instead of being
+// flattened away (measured: four blind manage_effects retries in one run).
+{
+  const hintDigest = digestToolArgs({ assetId: 'library:zoom:punch' });
+  const hinted = waitForToolResult(run, 'call-hinted-failure', 'manage_effects', hintDigest);
+  assert.equal(claimToolRequest(run, { toolCallId: 'call-hinted-failure', argsDigest: hintDigest, claimId: 'browser-1' }), 'claimed');
+  assert.equal(settleToolResult(run, {
+    toolCallId: 'call-hinted-failure',
+    argsDigest: hintDigest,
+    claimId: 'browser-1',
+    result: { error: 'unknown effect library:zoom:punch', hint: 'use edit_item', available: ['glow', 'vhs'] },
+  }), 'accepted');
+  const failure = await hinted.then(() => null, (error: Error) => error.message);
+  assert.ok(failure?.startsWith('unknown effect library:zoom:punch'));
+  assert.match(failure ?? '', /"hint":"use edit_item"/);
+  assert.match(failure ?? '', /"available":\["glow","vhs"\]/);
+  const { toolFailureMessageForModel, MAX_TOOL_FAILURE_DETAIL_CHARS } = await import('../../src/agent/toolFailure.ts');
+  assert.equal(toolFailureMessageForModel({ ok: false, error: 'plain' }), 'plain', 'no details, no suffix');
+  const huge = toolFailureMessageForModel({ error: 'x', available: 'y'.repeat(10_000) });
+  assert.ok(huge.length < MAX_TOOL_FAILURE_DETAIL_CHARS + 100, 'details are bounded');
+}
 console.log('server run store business-failure verification passed');

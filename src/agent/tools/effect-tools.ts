@@ -59,7 +59,14 @@ export async function execEffectTool(name: string, args: Args, ctx: AgentContext
   switch (String(args.action)) {
     case 'add': {
       const assetId = String(args.assetId ?? '');
-      if (!(assetId in FX_EFFECTS)) return { error: `unknown effect ${assetId}`, available: FX_IDS };
+      if (!(assetId in FX_EFFECTS)) {
+        // Library ids (zoom presets, LUTs, transitions) are not WebGL effects:
+        // say where they go instead of letting the model guess variants.
+        const libraryHint = assetId.startsWith('library:') || assetId.startsWith('builtin:')
+          ? `${assetId} is a Library item, not a manage_effects effect. Place it with edit_item adds:[{type:"effect",targetItemId:"${it.id}",assetId:"${assetId}"}] (see browse_library id=${assetId}).`
+          : 'Use one of the available assetIds exactly as listed.';
+        return { error: `unknown effect ${assetId}`, hint: libraryHint, available: FX_IDS };
+      }
       const effect: ClipEffect = { id: `fx_${crypto.randomUUID()}`, assetId, overrides: cleanOverrides(args.propertyOverrides) };
       const nextEffects = [...(it.effects ?? []), effect];
       ctx.commands.setItemEffects(it.id, nextEffects, serializableDefsFor([effect]));

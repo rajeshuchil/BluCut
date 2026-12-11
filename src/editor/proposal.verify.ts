@@ -5,7 +5,7 @@ import { makeDraft, replayActions, projectReduce } from './store';
 import { historyReduce } from './reduce';
 import { activeTimeline, type ProjectDoc, type Timeline } from './types';
 import { buildOperation, buildProposal, isProposalStale, partitionProposalActions } from '../agent/proposal';
-import { serverRunDraftBaseChanged } from '../agent/serverRunProposalLifecycle';
+import { keepsFailedRunEdits, serverRunDraftBaseChanged } from '../agent/serverRunProposalLifecycle';
 import { resolveAgentReferences, type AgentContext } from '../agent/context';
 import { CURRENT_PROJECT_VERSION } from '../../shared/project-version';
 
@@ -137,3 +137,11 @@ const guarded = projectReduce(base, { type: 'tl.setHidden', id: 'tl_a', hidden: 
 assert.strictEqual(guarded, base, 'cannot hide the last visible timeline');
 
 console.log('proposal.check OK');
+
+// Priority 4: a provider failure (e.g. 429 after the retry budget) must not
+// discard edits the run already recorded; a user cancel still does.
+assert.equal(keepsFailedRunEdits('failed', 3, false), true);
+assert.equal(keepsFailedRunEdits('failed', 0, false), false);
+assert.equal(keepsFailedRunEdits('failed', 3, true), false, 'ask-only runs never propose edits');
+assert.equal(keepsFailedRunEdits('cancelled', 3, false), false, 'user cancel keeps discarding');
+

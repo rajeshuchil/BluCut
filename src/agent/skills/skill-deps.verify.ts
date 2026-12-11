@@ -77,4 +77,21 @@ assert.ok(!offPrompt.includes('use the local tool instead'), 'no substitution wh
 const neutral = { ...custom, slug: 'plain', body: 'just text' };
 assert.equal(skillDependencyPrompt(neutral, 'just text', capsAllOn()), '');
 
+// --- prompt: a custom skill declared native to this app is not adapted ---------
+// (its "voiceover"/"sfx" words describe its own workflow, not TTS/sound generation)
+
+const NATIVE = `---
+name: my-commentary-profile
+environment: openchatcut
+description: Voiceover-led commentary editing with sfx and music.
+---
+Transcribe the voiceover with transcribe_track; add sfx from the library.`;
+assert.ok(detectSkillDependencies(NATIVE).length > 0, 'the keywords alone would still be detected');
+const native = { ...custom, slug: 'my-commentary-profile', body: NATIVE };
+assert.equal(skillDependencyPrompt(native, NATIVE, capsAllOff()), '', 'native skill: no block with caps off');
+assert.equal(skillDependencyPrompt(native, NATIVE, capsAllOn()), '', 'native skill: no block with caps on');
+// The declaration lives in the frontmatter only; the same words in the body do not opt out.
+const bodyOnly = { ...custom, body: `${SAMPLE}\nenvironment: openchatcut` };
+assert.ok(skillDependencyPrompt(bodyOnly, bodyOnly.body, capsAllOff()).includes('<selected_skill_adaptation>'));
+
 console.log('skill-deps.verify: detection + adaptation prompt OK');

@@ -69,6 +69,83 @@ export function unreferencedOf(files: UploadFileInfo[], refs: Set<string>): Uplo
   return files.filter((f) => !refs.has(MEDIA_PREFIX + f.name));
 }
 
+/**
+ * Extracted speech tracks (`<stem>.asr.ogg|mp3|wav|webm|m4a`) are caches next
+ * to their source upload; project documents never reference them directly.
+ */
+const ASR_CACHE = /^(.+)\.asr\.(?:ogg|mp3|wav|webm|m4a|opus)$/i;
+
+export function asrCacheStem(name: string): string | null {
+  return ASR_CACHE.exec(name)?.[1] ?? null;
+}
+
+function referencedStems(refs: Set<string>): Set<string> {
+  const stems = new Set<string>();
+  for (const src of refs) {
+    if (!src.startsWith(MEDIA_PREFIX)) continue;
+    const name = src.slice(MEDIA_PREFIX.length);
+    const dot = name.lastIndexOf('.');
+    stems.add(dot > 0 ? name.slice(0, dot) : name);
+  }
+  return stems;
+}
+
+/**
+ * Pure: unreferenced files minus ASR caches whose source is still in use.
+ * Those were listed as "unreferenced" before, inviting the user to delete a
+ * live cache; orphan caches (source gone) stay listed.
+ */
+export function cleanupCandidatesOf(files: UploadFileInfo[], refs: Set<string>): UploadFileInfo[] {
+  const liveStems = referencedStems(refs);
+  return unreferencedOf(files, refs).filter((file) => {
+    const stem = asrCacheStem(file.name);
+    return stem === null || !liveStems.has(stem);
+  });
+}
+
+/** Pure: ASR caches that belonged to deleted sources and nothing else uses. */
+export function orphanAsrCachesFor(
+  deletedSrcs: readonly string[],
+  files: readonly UploadFileInfo[],
+  remainingRefs: Set<string>,
+): string[] {
+  const deletedStems = referencedStems(new Set(deletedSrcs));
+  const liveStems = referencedStems(remainingRefs);
+  return files
+    .map((file) => file.name)
+    .filter((name) => {
+      const stem = asrCacheStem(name);
+      return stem !== null && deletedStems.has(stem) && !liveStems.has(stem)
+        && !remainingRefs.has(MEDIA_PREFIX + name);
+    });
+}
+
+export interface DiscardUploadDeps {
+  collectRefs: () => Promise<Set<string>>;
+  deleteFile: (name: string) => Promise<boolean>;
+}
+
+/**
+ * Remove a just-uploaded duplicate after import resolved it to an existing
+ * pool master by SHA-256. Re-checks every project and version first; any
+ * reference (or any error) keeps the file.
+ */
+export async function discardUnreferencedUpload(
+  src: string,
+  deps: DiscardUploadDeps = { collectRefs: () => collectAllUploadRefs(), deleteFile: deleteUploadFile },
+): Promise<boolean> {
+  if (!src.startsWith(MEDIA_PREFIX)) return false;
+  const name = src.slice(MEDIA_PREFIX.length);
+  if (!name || name.includes('/')) return false;
+  try {
+    const refs = await deps.collectRefs();
+    if (refs.has(src)) return false;
+    return await deps.deleteFile(name);
+  } catch {
+    return false;
+  }
+}
+
 /** Delete an uploaded file (disk + IDB cache). Returns whether the server confirms.*/
 export async function deleteUploadFile(name: string): Promise<boolean> {
   const res = await fetch(`/upload?name=${encodeURIComponent(name)}`, {
@@ -110,7 +187,7 @@ export async function scanUnreferenced(): Promise<CleanupScan> {
     orphanDocsPurged += 1;
   }
   const [files, refs] = await Promise.all([listUploadFiles(), collectAllUploadRefs()]);
-  const sourceCandidates = unreferencedOf(files, refs).map((file) => ({
+  const sourceCandidates = cleanupCandidatesOf(files, refs).map((file) => ({
     ...file,
     kind: 'unreferenced-source' as const,
     autoDelete: false as const,
@@ -126,9 +203,21 @@ export async function purgeProjectCascade(id: string): Promise<{ filesDeleted: n
   let filesDeleted = 0;
   if (own.length) {
     const refs = await collectAllUploadRefs();
+    const deleted: string[] = [];
     for (const src of own) {
       if (refs.has(src)) continue;
-      if (await deleteUploadFile(src.slice(MEDIA_PREFIX.length))) filesDeleted += 1;
+      if (await deleteUploadFile(src.slice(MEDIA_PREFIX.length))) {
+        filesDeleted += 1;
+        deleted.push(src);
+      }
+    }
+    // The extracted speech track of a deleted source is a regenerable cache:
+    // remove it too instead of leaving it on disk indefinitely.
+    if (deleted.length) {
+      const files = await listUploadFiles().catch(() => [] as UploadFileInfo[]);
+      for (const name of orphanAsrCachesFor(deleted, files, refs)) {
+        if (await deleteUploadFile(name)) filesDeleted += 1;
+      }
     }
   }
   return { filesDeleted };

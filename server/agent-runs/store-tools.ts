@@ -1,5 +1,5 @@
 import { compactToolResultForModel } from '../../src/agent/tool-result-compaction';
-import { isFailedToolResult, toolFailureReason } from '../../src/agent/toolFailure';
+import { isFailedToolResult, toolFailureMessageForModel } from '../../src/agent/toolFailure';
 import {
   SERVER_TOOL_RESULT_TIMEOUT_MS,
   type ServerRun,
@@ -31,7 +31,7 @@ type SettleToolInput = {
 
 function normalizeToolSettlement(input: SettleToolInput): SettleToolInput {
   if (input.error !== undefined || !isFailedToolResult(input.result)) return input;
-  return { ...input, result: undefined, error: toolFailureReason(input.result) };
+  return { ...input, result: undefined, error: toolFailureMessageForModel(input.result) };
 }
 
 type ReadyToolSettlement = {

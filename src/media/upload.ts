@@ -319,6 +319,14 @@ async function uploadPreparedMedia(
     ? hooks.resolveCanonicalAsset?.(transferred.sourceContentHash, id)
     : undefined;
   if (canonicalAsset) {
+    // The bytes were already uploaded under a fresh name before the hash
+    // matched an existing pool master; that copy is now unused. Drop it
+    // (reference-checked) instead of leaving a full duplicate on disk.
+    if (transferred.desktopImport === null && transferred.src !== canonicalAsset.src) {
+      void import('../persist/mediaCleanup')
+        .then(({ discardUnreferencedUpload }) => discardUnreferencedUpload(transferred.src))
+        .catch(() => undefined);
+    }
     return {
       ...transferred,
       sourceRevision,

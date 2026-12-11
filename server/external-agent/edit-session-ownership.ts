@@ -35,10 +35,37 @@ function requestedSessionId(call: EditSessionOwnershipCall): string {
   return typeof sessionId === 'string' ? sessionId.trim() : '';
 }
 
+/** Reports whether an owning MCP transport is still open and recently active. */
+export type OwnerLiveness = (ownerId: string) => boolean;
+
+let transportActivity: OwnerLiveness = () => true;
+
+/**
+ * Installed by the MCP transport layer. An MCP client that vanishes without
+ * closing its transport (crash, killed terminal) used to keep
+ * `ownerOnline: true` until the 60-minute transport idle sweep, so no other
+ * transport could adopt its drafting session. With this probe, another
+ * transport listing sessions sees a silent owner as orphaned and may resume
+ * or discard it. The draft itself is untouched.
+ */
+export function setEditSessionTransportActivity(probe: OwnerLiveness): void {
+  transportActivity = probe;
+}
+
 export class EditSessionOwnershipRegistry {
   private readonly owners = new Map<string, EditSessionOwner>();
   private readonly orphans = new Map<string, EditorBinding>();
   private readonly recoveryClaims = new Map<string, RecoveryClaim>();
+  private readonly hasPendingCalls: OwnerLiveness;
+
+  /** `hasPendingCalls`: an owner with an editor call in flight is always live. */
+  constructor(hasPendingCalls: OwnerLiveness = () => false) {
+    this.hasPendingCalls = hasPendingCalls;
+  }
+
+  private ownerLive(ownerId: string): boolean {
+    return this.hasPendingCalls(ownerId) || transportActivity(ownerId);
+  }
 
   owns(ownerId: string, binding: EditorBinding, editSessionId: unknown): boolean {
     if (typeof editSessionId !== 'string') return false;
@@ -171,7 +198,12 @@ export class EditSessionOwnershipRegistry {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
       const record = entry as Record<string, unknown>;
       const sessionId = typeof record.editSessionId === 'string' ? record.editSessionId : '';
-      const owner = this.owners.get(sessionId);
+      let owner = this.owners.get(sessionId);
+      if (owner && owner.ownerId !== ownerId && !this.ownerLive(owner.ownerId)) {
+        this.owners.delete(sessionId);
+        this.orphans.set(sessionId, { ...owner.binding });
+        owner = undefined;
+      }
       const active = record.status === 'drafting' || record.status === 'awaiting_review';
       const orphaned = active && (this.orphans.has(sessionId) || !owner);
       if (orphaned && !this.orphans.has(sessionId)) this.orphans.set(sessionId, { ...binding });

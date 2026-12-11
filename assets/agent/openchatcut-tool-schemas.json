@@ -5558,7 +5558,7 @@
     },
     {
       "name": "commentary_edit",
-      "description": "Voiceover-led Hindi/Hinglish commentary editing (personal \"Hindi Commentary Comedy Editor\" workflow). Order: roles → (ask the user to confirm unclear roles) → assemble → transcribe_track {track: voiceover track, language:\"hi\"} → manage_transcript {action:\"transliterate_roman\"} → plan → show the plan → apply. roles: classify pool media as main-footage / voiceover / b-roll / facecam / supporting with confidence and questions. assemble: place the voiceover (primary audio) and main footage from 0, game audio lowered; skips what is already placed. plan: read-only. Finds jokes, punchlines, sarcasm, shock, fails, wins, awkward beats, dramatic turns and topic changes in the voiceover, then picks ONLY approved library assets whose tags match each moment (memes, stickers, reaction clips, SFX, music), punch-in zooms, a ducked music bed with a silence beat, optional B-roll and facecam. Moments without a relevant asset are skipped and listed — never filled with random assets. Returns planId and every entry with start/end, sourceAssetId, track, operation, effect, reason. apply: executes a plan (planId, or an edited plan object) as one undoable timeline change; returns created items and required CC BY credits.",
+      "description": "Voiceover-led Hindi/Hinglish commentary editing (personal \"Hindi Commentary Comedy Editor\" workflow). Order: roles → (ask the user to confirm unclear roles) → assemble → transcribe_track {track: voiceover track, language:\"hi\"} → manage_transcript {action:\"transliterate_roman\"} → [align_script when the user gave a written script] → plan → show the plan → apply. roles: classify pool media as main-footage / voiceover / b-roll / facecam / supporting with confidence and questions. assemble: place the voiceover (primary audio) and main footage from 0, game audio lowered; skips what is already placed. plan: read-only. Finds jokes, punchlines, sarcasm, shock, fails, wins, awkward beats, dramatic turns and topic changes in the voiceover, then picks ONLY approved library assets whose tags match each moment (memes, stickers, reaction clips, SFX, music), punch-in zooms, a ducked music bed with a silence beat, optional B-roll and facecam. Moments without a relevant asset are skipped and listed — never filled with random assets. Returns planId and every entry with start/end, sourceAssetId, track, operation, effect, reason. align_script: read-only; lines the user's written script up with the actual transcript and reports which sentences were spoken, paraphrased or missing and what was ad-libbed. plan uses the script (passed or remembered) for context: [sfx:/meme:/broll:/zoom] directions and cue words on SPOKEN lines guide asset choice, the recording decides timing, unspoken lines never get an edit. apply: executes a plan (planId, or an edited plan object) as one undoable timeline change; returns created items and required CC BY credits.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -5567,6 +5567,7 @@
             "enum": [
               "roles",
               "assemble",
+              "align_script",
               "plan",
               "apply"
             ]
@@ -5618,6 +5619,10 @@
           "facecam": {
             "type": "object",
             "description": "plan: facecam overlay. {assetId?, position?: bottom-right|bottom-left|top-right|top-left, size?: 0.1–0.6 of the canvas (default 0.28), startSeconds?, endSeconds?, enabled?}. Omit assetId to use the detected facecam."
+          },
+          "script": {
+            "type": "string",
+            "description": "align_script/plan: the written voiceover script, verbatim (Devanagari or Roman). Optional directions in [brackets]: [sfx: sad trombone], [meme: facepalm], [broll: map], [zoom], [punchline], [pause]; \"# Heading\" lines mark a new section. Remembered for this voiceover, so later calls may omit it; \"\" forgets it."
           },
           "planId": {
             "type": "string",

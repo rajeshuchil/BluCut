@@ -115,7 +115,7 @@ export function policyForTool(
 ): ToolExecutionPolicy {
   if (name === 'manage_design_style') return designStylePolicy(args);
   if (name === 'commentary_edit') {
-    return args?.action === 'roles' || args?.action === 'plan'
+    return args?.action === 'roles' || args?.action === 'plan' || args?.action === 'align_script'
       ? { effect: 'read', recovery: 'pure' }
       : { effect: 'reversible_edit', recovery: 'idempotent' };
   }

@@ -59,7 +59,7 @@ const MAX_TIMEOUT_MS = 600_000;
 const queues = new Map<string, QueuedCall[]>();
 const pending = new Map<string, QueuedCall>();
 const waiters = new Map<string, Set<() => void>>();
-const sessionOwnership = new EditSessionOwnershipRegistry();
+const sessionOwnership = new EditSessionOwnershipRegistry((ownerId) => [...pending.values()].some((call) => call.ownerId === ownerId));
 const cancellationQueues = new Map<string, ExternalEditorCancellation[]>();
 const cancellationWaiters = new Map<string, Set<() => void>>();
 

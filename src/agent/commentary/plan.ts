@@ -15,20 +15,15 @@
 //   asset is used twice; music sits under speech and rises only in pauses.
 // - Silence is a choice: after a big punchline followed by a real pause the
 //   music drops out instead of adding another sound.
+// - With a written script (optional): the script says what each moment is,
+//   the recording says when; unspoken script lines never produce an edit.
 import type { LibraryCategory } from '../../../shared/asset-library/types';
-import { CUES, type CueDef } from './cues';
+import { candidatesOf, excerpt, framesToSeconds, phrasesOf, tokenOf, type Candidate, type PlanWord } from './phrases';
+import type { ScriptAlignment } from './script-align';
+import { scriptGuide } from './script-guide';
 
 export { CUES } from './cues';
-
-export interface PlanWord {
-  readonly index: number;
-  /** Roman-script text used for cue matching. */
-  readonly text: string;
-  /** Source transcript text (may be Devanagari) for evidence. */
-  readonly sourceText: string;
-  readonly fromFrame: number;
-  readonly toFrame: number;
-}
+export type { PlanWord } from './phrases';
 
 export interface LibraryHit {
   readonly id: string;
@@ -82,6 +77,8 @@ export interface PlanInput {
   /** Main footage clip on the bottom track, when placed. */
   readonly main: null | { readonly itemId: string; readonly startFrame: number; readonly endFrame: number; readonly hasScaleKeyframes: boolean };
   readonly bRollAssetIds: readonly string[];
+  /** Written script aligned to `words` (same array) by alignScript. */
+  readonly script?: ScriptAlignment;
 }
 
 export type PlanOperation = 'add-sfx' | 'add-meme' | 'add-reaction-clip' | 'add-b-roll' | 'zoom' | 'music-bed' | 'silence' | 'facecam';
@@ -101,6 +98,8 @@ export interface PlanEntry {
   readonly reason: string;
   readonly transcript: string;
   readonly cue?: string;
+  /** Written-script line that guided this entry (timing is still the recording's). */
+  readonly script?: string;
   readonly licence?: { readonly id: string; readonly attributionRequired: boolean };
   /** Operation parameters the executor applies (volume, transform, keyframes…). */
   readonly params: Readonly<Record<string, unknown>>;
@@ -130,80 +129,10 @@ const DENSITY = {
   light: { sfxGap: 10, sfxPerMin: 3, memeGap: 20, memePerMin: 2, zoomGap: 14, zoomPerMin: 2 },
 } as const;
 
-interface Phrase {
-  readonly words: PlanWord[];
-  readonly pauseBeforeMs: number;
-  readonly pauseAfterMs: number;
-}
-
-interface Candidate {
-  readonly cue: CueDef;
-  readonly phrase: Phrase;
-  /** Last word of the matched term: reactions land right after it. */
-  readonly anchor: PlanWord;
-  readonly punchline: boolean;
-  readonly score: number;
-}
-
-const tokenOf = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, '');
-const framesToSeconds = (frames: number, fps: number): number => Math.round((frames / fps) * 100) / 100;
-
-function phrasesOf(words: readonly PlanWord[], fps: number): Phrase[] {
-  const out: Phrase[] = [];
-  let current: PlanWord[] = [];
-  const gapMs = (a: PlanWord, b: PlanWord): number => ((b.fromFrame - a.toFrame) / fps) * 1000;
-  for (let i = 0; i < words.length; i += 1) {
-    const word = words[i]!;
-    const prev = words[i - 1];
-    const sentenceEnd = prev && /[.!?।]$/.test(prev.sourceText);
-    if (prev && (gapMs(prev, word) >= 450 || sentenceEnd || current.length >= 18)) {
-      out.push({ words: current, pauseBeforeMs: 0, pauseAfterMs: 0 });
-      current = [];
-    }
-    current.push(word);
-  }
-  if (current.length) out.push({ words: current, pauseBeforeMs: 0, pauseAfterMs: 0 });
-  return out.map((phrase, i) => ({
-    words: phrase.words,
-    pauseBeforeMs: i === 0 ? Infinity : gapMs(out[i - 1]!.words.at(-1)!, phrase.words[0]!),
-    pauseAfterMs: i === out.length - 1 ? Infinity : gapMs(phrase.words.at(-1)!, out[i + 1]!.words[0]!),
-  }));
-}
-
-function matchCue(cue: CueDef, phrase: Phrase): PlanWord | null {
-  const tokens = phrase.words.map((w) => tokenOf(w.text));
-  for (const term of cue.terms) {
-    const parts = term.toLowerCase().split(/\s+/).map(tokenOf).filter(Boolean);
-    const startLimit = cue.needsPauseBeforeMs !== undefined ? 1 : tokens.length; // pause cues: phrase-initial only
-    for (let i = 0; i < Math.min(startLimit, tokens.length - parts.length + 1); i += 1) {
-      if (parts.every((part, k) => tokens[i + k] === part)) return phrase.words[i + parts.length - 1]!;
-    }
-  }
-  return null;
-}
-
-function candidatesOf(phrases: readonly Phrase[]): Candidate[] {
-  const out: Candidate[] = [];
-  for (const phrase of phrases) {
-    for (const cue of CUES) {
-      if (cue.needsPauseBeforeMs !== undefined && phrase.pauseBeforeMs < cue.needsPauseBeforeMs) continue;
-      const anchor = matchCue(cue, phrase);
-      if (!anchor) continue;
-      const exclaimed = phrase.words.some((w) => /[!?]$/.test(w.sourceText));
-      const punchline = phrase.pauseAfterMs >= 700;
-      out.push({ cue, phrase, anchor, punchline, score: cue.priority * 10 + (punchline ? 5 : 0) + (exclaimed ? 2 : 0) });
-      break; // one cue per phrase: the strongest is listed first
-    }
-  }
-  return out;
-}
-
 function relevant(hit: LibraryHit, gate: readonly string[]): boolean {
   const haystack = ` ${[hit.title, hit.description, ...hit.tags].join(' ').toLowerCase()} `;
   return gate.some((term) => haystack.includes(term.toLowerCase()));
 }
-
-const excerpt = (phrase: Phrase): string => phrase.words.map((w) => w.text).join(' ').slice(0, 160);
 
 const FACECAM_OFFSETS: Readonly<Record<FacecamPosition, [number, number]>> = {
   'bottom-right': [1, 1], 'bottom-left': [-1, 1], 'top-right': [1, -1], 'top-left': [-1, -1],
@@ -251,7 +180,12 @@ export async function buildCommentaryPlan(
   };
 
   const phrases = phrasesOf(input.words, fps);
-  const candidates = candidatesOf(phrases).sort((a, b) => b.score - a.score || a.anchor.fromFrame - b.anchor.fromFrame);
+  const audioCandidates = candidatesOf(phrases);
+  const guide = input.script && input.script.wordCount === input.words.length ? scriptGuide(input.script, input.words, audioCandidates, fps) : null;
+  if (guide) skipped.push(...guide.skipped);
+  const candidates: Candidate[] = (guide ? guide.candidates : audioCandidates).sort((a, b) => b.score - a.score || a.anchor.fromFrame - b.anchor.fromFrame);
+  const scriptOf = (c: Candidate): { script?: string } => (c.script ? { script: c.script } : {});
+  const because = (c: Candidate): string => (c.script ? `; script: "${c.script}"` : '');
   const last = { sfx: [] as number[], meme: [] as number[], zoom: [] as number[] };
   const fits = (kind: keyof typeof last, frame: number, gapSeconds: number, perMin: number): boolean =>
     last[kind].length < Math.ceil(perMin * minutes) && last[kind].every((f) => Math.abs(f - frame) >= gapSeconds * fps);
@@ -280,8 +214,8 @@ export async function buildCommentaryPlan(
           push({
             operation: isClip ? 'add-reaction-clip' : 'add-meme', startFrame: start, endFrame: end, sourceAssetId: hit.id, track: 'Memes',
             effect: sticker ? 'sticker pop, upper right' : isClip ? 'reaction clip picture-in-picture, right' : 'reaction image, right side',
-            reason: `${cue.label} at "${anchor.text}"${candidate.punchline ? ' (punchline, followed by a pause)' : ''}; "${hit.title}" is tagged ${hit.tags.slice(0, 4).join(', ')}`,
-            transcript, cue: cue.id, licence: { id: hit.licence.id, attributionRequired: hit.licence.attributionRequired },
+            reason: `${cue.label} at "${anchor.text}"${candidate.punchline ? ' (punchline, followed by a pause)' : ''}; "${hit.title}" is tagged ${hit.tags.slice(0, 4).join(', ')}${because(candidate)}`,
+            transcript, cue: cue.id, ...scriptOf(candidate), licence: { id: hit.licence.id, attributionRequired: hit.licence.attributionRequired },
             params: {
               kind: hit.type, fadeInSeconds: 0.1, fadeOutSeconds: 0.15,
               transform: sticker ? { scale: 0.22, x: 34, y: -28 } : { scale: 0.38, x: 27, y: -4, borderRadius: 18 },
@@ -308,8 +242,8 @@ export async function buildCommentaryPlan(
           push({
             operation: 'add-sfx', startFrame: start, endFrame: Math.min(voiceover.endFrame + fps * 2, start + Math.round(seconds * fps)),
             sourceAssetId: hit.id, track: 'SFX', effect: `sound effect at ${Math.round(options.sfxVolume * 100)}% volume`,
-            reason: `${cue.label} at "${anchor.text}"; "${hit.title}" is tagged ${hit.tags.slice(0, 4).join(', ')}`,
-            transcript, cue: cue.id, licence: { id: hit.licence.id, attributionRequired: hit.licence.attributionRequired },
+            reason: `${cue.label} at "${anchor.text}"; "${hit.title}" is tagged ${hit.tags.slice(0, 4).join(', ')}${because(candidate)}`,
+            transcript, cue: cue.id, ...scriptOf(candidate), licence: { id: hit.licence.id, attributionRequired: hit.licence.attributionRequired },
             params: { kind: 'audio', volume: options.sfxVolume, maxSeconds: seconds },
           });
           remember(hit);
@@ -329,7 +263,7 @@ export async function buildCommentaryPlan(
         const start = Math.max(main.startFrame, at - 3);
         push({
           operation: 'zoom', startFrame: start, endFrame: Math.min(main.endFrame, start + Math.round(1.3 * fps)), sourceAssetId: main.itemId, track: 'Main',
-          effect: 'punch-in zoom to 115%', reason: `${cue.label} at "${anchor.text}" — emphasis on the reaction`, transcript, cue: cue.id,
+          effect: 'punch-in zoom to 115%', reason: `${cue.label} at "${anchor.text}" — emphasis on the reaction${because(candidate)}`, transcript, cue: cue.id, ...scriptOf(candidate),
           params: { peakScale: 1.15 },
         });
         last.zoom.push(at);
@@ -339,34 +273,47 @@ export async function buildCommentaryPlan(
     if (!placedSomething && !skipped.some((s) => s.transcript === transcript)) skip('kept clean: spacing rules already used nearby moments');
   }
 
-  // B-roll over longer explanations, only from the user's own B-roll and only
-  // when media search finds a matching moment in it.
+  // B-roll, only from the user's own B-roll and only when media search finds a
+  // matching moment in it: first where the script asks for it ([broll: …] on a
+  // spoken line), then over longer explanations (queried with the written line
+  // when there is one: cleaner than the ASR text).
   if (findBRoll && input.bRollAssetIds.length) {
-    let lastAt = -Infinity;
+    type Slot = { start: number; end: number; query: string; transcript: string; why: string; script?: string; spacing: number };
+    const slots: Slot[] = (guide?.bRoll ?? []).map((h) => ({
+      start: h.startFrame, end: h.endFrame, query: h.query, transcript: excerpt({ words: input.words.filter((w) => w.fromFrame >= h.startFrame && w.toFrame <= h.endFrame), pauseBeforeMs: 0, pauseAfterMs: 0 }),
+      why: `script asks for B-roll "${h.query.slice(0, 60)}"`, script: h.script, spacing: 4,
+    }));
     for (const phrase of phrases) {
       const tokens = phrase.words.map((w) => tokenOf(w.text));
       if (phrase.words.length < 8 || !EXPLAIN_TERMS.some((term) => tokens.includes(term))) continue;
       const start = phrase.words[0]!.fromFrame;
-      if (start - lastAt < 15 * fps) continue;
-      const found = await findBRoll(excerpt(phrase), input.bRollAssetIds);
+      const written = guide?.scriptAt(start) ?? null;
+      slots.push({ start, end: phrase.words.at(-1)!.toFrame, query: written ?? excerpt(phrase), transcript: excerpt(phrase), why: 'explanation', ...(written ? { script: written.slice(0, 90) } : {}), spacing: 15 });
+    }
+    const placed: number[] = [];
+    for (const slot of slots) {
+      if (placed.some((at) => Math.abs(at - slot.start) < slot.spacing * fps)) continue;
+      const found = await findBRoll(slot.query, input.bRollAssetIds);
       if (!found) {
-        skipped.push({ atSeconds: framesToSeconds(start, fps), cue: 'explanation', transcript: excerpt(phrase), reason: 'no matching moment in your B-roll' });
+        skipped.push({ atSeconds: framesToSeconds(slot.start, fps), cue: slot.why === 'explanation' ? 'explanation' : 'script B-roll', transcript: slot.transcript, reason: 'no matching moment in your B-roll' });
         continue;
       }
-      const end = Math.min(phrase.words.at(-1)!.toFrame, start + Math.round(Math.min(4, (found.sourceEndMs - found.sourceStartMs) / 1000) * fps));
+      const end = Math.min(slot.end, slot.start + Math.round(Math.min(4, (found.sourceEndMs - found.sourceStartMs) / 1000) * fps));
+      if (end <= slot.start) continue;
       push({
-        operation: 'add-b-roll', startFrame: start, endFrame: end, sourceAssetId: found.assetId, track: 'B-roll',
-        effect: 'B-roll cutaway over the main footage', reason: `explanation: ${found.why}`, transcript: excerpt(phrase), cue: 'explanation',
+        operation: 'add-b-roll', startFrame: slot.start, endFrame: end, sourceAssetId: found.assetId, track: 'B-roll',
+        effect: 'B-roll cutaway over the main footage', reason: `${slot.why}: ${found.why}${slot.script ? `; script: "${slot.script}"` : ''}`, transcript: slot.transcript, cue: 'explanation',
+        ...(slot.script ? { script: slot.script } : {}),
         params: { kind: 'video', sourceStartMs: found.sourceStartMs, volume: 0 },
       });
-      lastAt = start;
+      placed.push(slot.start);
     }
   }
 
   // Music bed: under speech, up in long pauses, out for a big punchline pause.
   if (options.music !== 'off' && durationSeconds >= 20) {
     const counts = new Map<string, number>();
-    for (const c of candidatesOf(phrases)) counts.set(c.cue.id, (counts.get(c.cue.id) ?? 0) + 1);
+    for (const c of candidates) counts.set(c.cue.id, (counts.get(c.cue.id) ?? 0) + 1);
     const n = (...ids: string[]): number => ids.reduce((sum, id) => sum + (counts.get(id) ?? 0), 0);
     // Comedy cues outweigh the others on ties: this is a comedy profile.
     const funny = n('laugh', 'fail', 'awkward', 'sarcasm');

@@ -50,6 +50,7 @@ import {
   toMcpContent,
   toStructuredContent,
 } from './mcp-result.ts';
+import { setEditSessionTransportActivity } from './edit-session-ownership.ts';
 export { toMcpContent, toStructuredContent } from './mcp-result.ts';
 
 export const OPENCHATCUT_SKILL_BASELINE = '2026-09-04.1';
@@ -282,6 +283,22 @@ export function pruneMcpSessions(now = Date.now()): void {
     evictSession(id, 'cancelled', 'MCP transport session was evicted by the session count limit.');
   }
 }
+
+/**
+ * How long an owning transport may stay silent before another transport may
+ * adopt its edit session. Shorter than the transport idle limit (60 min) on
+ * purpose: losing ownership only means the owner must call
+ * recover_edit_session to resume; the draft is kept.
+ */
+export const EDIT_SESSION_OWNER_IDLE_MS = 10 * 60 * 1000;
+
+/** Pending editor calls also count as live; the broker's registry checks those. */
+export function mcpOwnerIsLive(ownerId: string, now = Date.now()): boolean {
+  const session = sessions.get(ownerId);
+  return session !== undefined && now - session.lastUsed <= EDIT_SESSION_OWNER_IDLE_MS;
+}
+
+setEditSessionTransportActivity((ownerId) => mcpOwnerIsLive(ownerId));
 
 setInterval(() => {
   try { pruneMcpSessions(); } catch { /* interval must not die */ }

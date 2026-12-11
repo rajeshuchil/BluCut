@@ -14,6 +14,10 @@ mkdir -p ~/.openchatcut/skills/hindi-commentary-comedy-editor
 cp personal/skills/hindi-commentary-comedy-editor/SKILL.md ~/.openchatcut/skills/hindi-commentary-comedy-editor/
 ```
 
+For long-form roasting/storytelling videos, use the preset
+`rajesh-longform-commentary-editor` (see its README). It runs this workflow
+and adds the editorial review on top.
+
 ## Workflow (what the agent runs)
 
 1. `commentary_edit roles`: voiceover / main footage / B-roll / facecam /
@@ -28,10 +32,26 @@ cp personal/skills/hindi-commentary-comedy-editor/SKILL.md ~/.openchatcut/skills
    use `"en"` or `"auto"`. Audio that is already transcribed is never sent again.
 4. `manage_transcript transliterate_roman`: local Devanagari → Roman
    Hinglish, one word for one word, same timestamps.
-5. `commentary_edit plan`: SFX, memes, zooms, B-roll, music bed, silence beat
+5. Optional written script: paste the script you recorded from and the agent
+   runs `commentary_edit align_script`. It lines the script up with the actual
+   transcript (local, no API, no re-transcription) and tells you which lines
+   you skipped, changed or ad-libbed. The script then guides what each moment
+   is, and the recording decides when. Lines you didn't record get no edits.
+   Optional ideas in the script:
+
+   ```
+   # Boss fight                      ← new section (transition only if you paused)
+   Ye toh bahut badi galti ho gayi. [sfx: sad trombone] [punchline]
+   Matlab ye map bahut bada hai. [broll: map overview]
+   [meme: facepalm]                  ← a line on its own belongs to the sentence above
+   ```
+
+   Directions are suggestions: if the approved library has nothing tagged for
+   them, the moment is skipped. The script is remembered for the session.
+6. `commentary_edit plan`: SFX, memes, zooms, B-roll, music bed, silence beat
    and facecam, chosen only from the approved local library. Each entry has a
    start/end, asset id, track, effect and reason.
-6. `commentary_edit apply`: one timeline change, so one Ctrl+Z undoes it.
+7. `commentary_edit apply`: one timeline change, so one Ctrl+Z undoes it.
 
 ## Low-memory settings (8 GB RAM, integrated graphics)
 
@@ -49,5 +69,6 @@ cp personal/skills/hindi-commentary-comedy-editor/SKILL.md ~/.openchatcut/skills
 - [ ] Ctrl+Z once removes the whole applied plan; Ctrl+Shift+Z restores it.
 - [ ] Close and reopen the project: the edit is still there.
 - [ ] Export plays correctly; paste the CC BY credits into the description.
+- [ ] With a script: `align_script` lists the lines you really skipped; no meme or SFX appears for them.
 - [ ] Vision (optional): Settings → Vision model → Custom with a provider that
       has quota. GLM-4.7-Flash itself is text-only.

@@ -111,6 +111,11 @@ const upstream = createServer(async (req, res) => {
     cookie: typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined,
     body: Buffer.concat(chunks).toString('utf8'),
   });
+  if (req.url?.includes('/glm-busy')) {
+    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '7' });
+    res.end('{"error":{"code":"1305","message":"overloaded","secret_debug":"hidden"}}');
+    return;
+  }
   if (req.url?.includes('/unauthorized')) {
     res.writeHead(401, { 'content-type': 'application/json' });
     res.end('{"error":{"type":"vendor_auth_error","secret_debug":"raw body must stay hidden"}}');
@@ -202,10 +207,98 @@ try {
   assert.deepEqual(await denied.json(), {
     error: { message: 'Friendly provider error (401). Check Agent settings.' },
   }, 'raw provider JSON is replaced with one actionable message');
+
+  // Priority 4: the retry layer needs the provider code and Retry-After, but
+  // the rest of the raw body (debug/account details) stays hidden.
+  const busy = await fetch(`http://127.0.0.1:${proxyPort}/llm/glm-busy`);
+  assert.equal(busy.status, 429);
+  assert.equal(busy.headers.get('retry-after'), '7', 'Retry-After survives the body replacement');
+  const busyBody = await busy.json() as { error: { message: string; code?: string } };
+  assert.equal(busyBody.error.code, '1305');
+  assert.equal(JSON.stringify(busyBody).includes('secret_debug'), false);
 } finally {
   await close(providerProxy);
   await close(proxy);
   await close(upstream);
+}
+
+// ── Priority 4: provider-specific concurrency gate ──
+{
+  const {
+    llmConcurrencyGate,
+    llmErrorMessage,
+    llmProviderConcurrency,
+    resetLlmProviderLimitersForTest,
+  } = await import('./plugins/llm-proxy.ts');
+  const { upstreamErrorCode } = await import('./proxy.ts');
+  assert.equal(llmProviderConcurrency('glm', {}), 1, 'free Z.ai GLM allows one in-flight request');
+  assert.equal(llmProviderConcurrency('anthropic', {}), null, 'other providers are not serialised');
+  assert.equal(llmProviderConcurrency('glm', { OPENCHATCUT_LLM_CONCURRENCY_GLM: '3' }), 3);
+  assert.equal(llmProviderConcurrency('anthropic', { OPENCHATCUT_LLM_CONCURRENCY_ANTHROPIC: '2' }), 2);
+  assert.equal(llmProviderConcurrency('glm', { OPENCHATCUT_LLM_CONCURRENCY_GLM: '0' }), null, '0 disables the limit');
+  assert.equal(upstreamErrorCode('{"error":{"code":1113}}'), '1113');
+  assert.equal(upstreamErrorCode('{"error":{"code":"<script>"}}'), undefined, 'only short safe codes pass');
+  const glmReq = { headers: { 'x-openchatcut-provider': 'glm' } } as never;
+  assert.match(llmErrorMessage(429, glmReq, { code: '1113' }), /quota exhausted.*1113.*Not retrying/);
+  assert.match(llmErrorMessage(429, glmReq, { code: '1305', retryAfter: '7' }), /rate limited.*1305.*wait 7s/);
+
+  resetLlmProviderLimitersForTest();
+  const { EventEmitter } = await import('node:events');
+  const fakeExchange = (provider: string) => {
+    const res = Object.assign(new EventEmitter(), { headersSent: false, status: 0, body: '' }) as InstanceType<typeof EventEmitter> & {
+      headersSent: boolean; status: number; body: string;
+      writeHead: (status: number) => unknown; end: (body?: string) => void;
+    };
+    res.writeHead = (status: number) => { res.status = status; res.headersSent = true; return res; };
+    res.end = (body?: string) => { res.body = body ?? ''; res.emit('finish'); };
+    const req = Object.assign(new EventEmitter(), {
+      headers: { 'x-openchatcut-provider': provider },
+      resume() {},
+    });
+    return { req, res };
+  };
+  const order: string[] = [];
+  const a = fakeExchange('glm');
+  const b = fakeExchange('glm');
+  const c = fakeExchange('anthropic');
+  llmConcurrencyGate(a.req as never, a.res as never, () => order.push('glm-1'));
+  llmConcurrencyGate(b.req as never, b.res as never, () => order.push('glm-2'));
+  llmConcurrencyGate(c.req as never, c.res as never, () => order.push('anthropic-1'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([...order].sort(), ['anthropic-1', 'glm-1'], 'second GLM request waits; Anthropic does not');
+  a.res.emit('close');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(order.at(-1), 'glm-2', 'GLM slot is handed over when the first exchange closes');
+  b.res.emit('finish');
+  b.res.emit('close'); // double release must not free two slots
+
+  // A client that disconnects while queued never takes the slot.
+  const holder = fakeExchange('glm');
+  const quitter = fakeExchange('glm');
+  const after = fakeExchange('glm');
+  llmConcurrencyGate(holder.req as never, holder.res as never, () => order.push('holder'));
+  llmConcurrencyGate(quitter.req as never, quitter.res as never, () => order.push('quitter'));
+  llmConcurrencyGate(after.req as never, after.res as never, () => order.push('after'));
+  await new Promise((resolve) => setImmediate(resolve));
+  quitter.res.emit('close');
+  holder.res.emit('close');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(order.includes('quitter'), false);
+  assert.equal(order.at(-1), 'after');
+  after.res.emit('close');
+
+  // Waiting too long for a slot answers 429 + Retry-After locally.
+  const blocker = fakeExchange('glm');
+  const late = fakeExchange('glm');
+  llmConcurrencyGate(blocker.req as never, blocker.res as never, () => undefined);
+  llmConcurrencyGate(late.req as never, late.res as never, () => order.push('late'), 20);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(late.res.status, 429);
+  assert.match(late.res.body, /local_concurrency_wait/);
+  blocker.res.emit('close');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(order.includes('late'), false, 'a timed-out request never runs later');
+  resetLlmProviderLimitersForTest();
 }
 
 console.log('llm proxy checks passed');

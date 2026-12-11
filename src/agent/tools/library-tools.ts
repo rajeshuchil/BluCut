@@ -75,7 +75,12 @@ export async function execLibraryTool(name: string, args: Args, ctx: AgentContex
   if (cat) list = list.filter((x) => x.category === cat);
   if (group) {
     const g = group.toLowerCase();
-    list = list.filter((x) => (x.group ?? '').toLowerCase() === g || (x.group ?? '').toLowerCase().includes(g));
+    // Same key the overview advertises (`group ?? category`): ungrouped items
+    // such as the zoom presets were listed as group "zoom" but never matched.
+    list = list.filter((x) => {
+      const key = (x.group ?? x.category).toLowerCase();
+      return key === g || key.includes(g);
+    });
   }
   if (query) list = list.filter((x) => scoreQuery(x, query));
 

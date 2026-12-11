@@ -124,6 +124,7 @@ const ROUTING_GROUPS: readonly RoutingGroup[] = [
     requestKeywords: [
       'commentary', 'voiceover', 'voice over', 'hinglish', 'hindi', 'comedy edit', 'facecam', 'gameplay',
       'punchline', 'memes', 'edit my video', 'edit this video',
+      'my script', 'written script', 'voiceover script', 'the script i', 'script i wrote', 'script i recorded',
     ],
     tools: [
       'commentary_edit', 'transcribe_track', 'manage_transcript', 'read_transcript',

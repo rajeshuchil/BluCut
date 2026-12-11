@@ -1,5 +1,6 @@
 ---
 name: hindi-commentary-comedy-editor
+environment: openchatcut
 description: |
   Personal editing profile "Hindi Commentary Comedy Editor": voiceover-led Hindi/Hinglish YouTube commentary (gaming and comedy) with natural pacing, relevant memes and reactions, punch-in zooms, sound design, a ducked music bed and a facecam overlay — using only the licence-verified local asset library. Use when the user asks to edit their commentary/voiceover video, add memes/SFX to it, or "edit like my profile".
 user-invocable: true
@@ -8,6 +9,8 @@ user-invocable: true
 # Hindi Commentary Comedy Editor
 
 This is the user's personal profile. The **voiceover is the story**: every edit must be justified by something said in it. Entertaining, not noisy.
+
+This is the base workflow (mechanics). For long-form storytelling or roasting videos, the user's preset `rajesh-longform-commentary-editor` adds the editorial judgment on top of it. If the user asks for a long-form edit without selecting it, load it with `load_skill name="rajesh-longform-commentary-editor"`.
 
 ## Workflow (always in this order)
 
@@ -21,12 +24,17 @@ This is the user's personal profile. The **voiceover is the story**: every edit 
    - Read the returned sample. If it is a meaningless string of Devanagari syllables, the audio is probably not Hindi: tell the user, and only with their OK redo it once with `manage_transcript {action:"retry_transcription", track, provider:"groq", language:"auto"}`.
    - Already-transcribed audio is skipped automatically; never retry transcription otherwise.
 4. **Roman Hinglish** — `manage_transcript {action:"transliterate_roman", track:<voiceoverTrack>}`. Local, free, keeps every word's timestamps; the original transcript is not changed. Do not translate, rewrite or invent dialogue.
-5. **Plan** — `commentary_edit {action:"plan"}` with the user's preferences:
+4b. **Written script (optional)** — if the user gives the script they recorded from, pass it verbatim: `commentary_edit {action:"align_script", script:"<text>"}`.
+   - Never rewrite, translate or "clean up" the script before passing it, and never ask for one if the user has none: without a script the workflow is unchanged.
+   - Tell the user briefly which lines were **missing** (not recorded), **paraphrased**, and what was ad-libbed (`unscripted`). The recording is the truth: missing lines get no edits, ad-libs are still edited from the audio.
+   - The user may mark ideas in the script: `[sfx: sad trombone]`, `[meme: facepalm]`, `[broll: map]`, `[zoom]`, `[punchline]`, `[pause]`, and `# Heading` for a new section. These are suggestions: the library must still have a matching approved asset, and the recording decides the timing.
+   - The script is remembered for this voiceover in this session; do not resend it to plan. Do not re-transcribe or re-read the video because a script was given.
+5. **Plan** — `commentary_edit {action:"plan"}` with the user's preferences (the remembered script is used automatically; `script:""` stops using it):
    - `facecam: {position:"bottom-right", size:0.28}` (or the user's choice; `enabled:false` to omit),
    - `sfx` / `memes`: "normal" | "light" | "off", `zooms`, `music: "auto" | "off" | <library id>`.
-6. **Show the plan** briefly: the summary, then each entry as `mm:ss–mm:ss · operation · asset · reason`, plus the skipped moments. Ask "apply?" unless the user already said to go ahead.
+6. **Show the plan** briefly: the summary, then each entry as `mm:ss–mm:ss · operation · asset · reason`, plus the skipped moments (including script lines that were not recorded). Ask "apply?" unless the user already said to go ahead.
    - To remove/move entries, pass `plan: {entries:[…kept entries…]}` with the same `planId`.
-7. **Apply** — `commentary_edit {action:"apply", planId}`. One undoable change; tell the user one Undo reverts it.
+7. **Apply** — `commentary_edit {action:"apply", planId}`. One undoable change; tell the user one Undo reverts it. If the result has `pendingApproval: true`, say it is **proposed** and waits for the user to accept it; do not say it was applied.
 8. **Credits** — give the user `descriptionCredits` for the YouTube description (required for CC BY assets). `list_library_attributions` lists them again later.
 
 ## Editing taste
@@ -44,4 +52,4 @@ The main model (GLM-4.7-Flash) is text-only: do not claim to see frames. Use `vi
 
 ## Verification
 
-After apply: `read_timeline` (tracks Voiceover, SFX, Music, Memes, Facecam, B-roll) and, if the user wants proof, `view_timeline_frames` at one or two edited moments. Export with `submit_export` only when the user asks.
+After apply: `edit_track {action:"list"}` to verify track names and ids (Voiceover, SFX, Music, Memes, Facecam, B-roll; only the ones the plan needed exist), then `read_timeline` to verify clip placement and timeline contents. `read_timeline` shows tracks only as ids/aliases, not names, so match each item's `trackId` to the list. If the user wants proof, `view_timeline_frames` at one or two edited moments. Export with `submit_export` only when the user asks.

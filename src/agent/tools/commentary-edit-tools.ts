@@ -15,9 +15,7 @@
 import type { AgentContext } from '../context';
 import type { AgentToolSchema } from '../tool-schema';
 import type { TimelineItem } from '../../editor/types';
-import { hasOperationalTranscript } from '../../transcript/types';
 import { findVariantByLang } from '../../transcript/variants';
-import { transliterateWord } from '../../../shared/hinglish/transliterate';
 import { isLibraryCategory } from '../../../shared/asset-library/types';
 import { identifyMediaRoles } from '../commentary/roles';
 import {
@@ -31,12 +29,11 @@ import {
   type LibrarySearch,
   type PlanEntry,
   type PlanOptions,
-  type PlanWord,
 } from '../commentary/plan';
 import { execAssetLibraryToolWithHttp, type AssetLibraryHttp } from './asset-library-tools';
 import { execAssemble, execRoles } from './commentary-assemble';
-import { confirmedRoles, draftContext, editItem, ensureTrack, type Args } from './commentary-edit-shared';
-import { makeWordFrameMapper } from './transcript-find';
+import { confirmedRoles, draftContext, editItem, ensureTrack, planWords, voiceoverItem, type Args } from './commentary-edit-shared';
+import { execAlignScript, resolveScript, scriptSummary } from './commentary-script';
 import { HINGLISH_ROMAN_LANG } from './transcript-transliterate';
 
 const POSITIONS: readonly FacecamPosition[] = ['bottom-right', 'bottom-left', 'top-right', 'top-left'];
@@ -46,19 +43,22 @@ export const COMMENTARY_EDIT_TOOL_SCHEMAS: AgentToolSchema[] = [{
   description: [
     'Voiceover-led Hindi/Hinglish commentary editing (personal "Hindi Commentary Comedy Editor" workflow).',
     'Order: roles → (ask the user to confirm unclear roles) → assemble → transcribe_track {track: voiceover track, language:"hi"}',
-    '→ manage_transcript {action:"transliterate_roman"} → plan → show the plan → apply.',
+    '→ manage_transcript {action:"transliterate_roman"} → [align_script when the user gave a written script] → plan → show the plan → apply.',
     'roles: classify pool media as main-footage / voiceover / b-roll / facecam / supporting with confidence and questions.',
     'assemble: place the voiceover (primary audio) and main footage from 0, game audio lowered; skips what is already placed.',
     'plan: read-only. Finds jokes, punchlines, sarcasm, shock, fails, wins, awkward beats, dramatic turns and topic changes in the',
     'voiceover, then picks ONLY approved library assets whose tags match each moment (memes, stickers, reaction clips, SFX, music),',
     'punch-in zooms, a ducked music bed with a silence beat, optional B-roll and facecam. Moments without a relevant asset are skipped',
     'and listed — never filled with random assets. Returns planId and every entry with start/end, sourceAssetId, track, operation, effect, reason.',
+    'align_script: read-only; lines the user\'s written script up with the actual transcript and reports which sentences were spoken,',
+    'paraphrased or missing and what was ad-libbed. plan uses the script (passed or remembered) for context: [sfx:/meme:/broll:/zoom] directions',
+    'and cue words on SPOKEN lines guide asset choice, the recording decides timing, unspoken lines never get an edit.',
     'apply: executes a plan (planId, or an edited plan object) as one undoable timeline change; returns created items and required CC BY credits.',
   ].join(' '),
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['roles', 'assemble', 'plan', 'apply'] },
+      action: { type: 'string', enum: ['roles', 'assemble', 'align_script', 'plan', 'apply'] },
       roles: { type: 'object', description: 'User-confirmed roles: {"<poolAssetId>": "main-footage"|"voiceover"|"b-roll"|"facecam"|"supporting"}.' },
       voiceoverAssetId: { type: 'string', description: 'assemble: pool asset id of the voiceover (overrides detection).' },
       mainAssetId: { type: 'string', description: 'assemble: pool asset id of the main footage (overrides detection).' },
@@ -70,6 +70,10 @@ export const COMMENTARY_EDIT_TOOL_SCHEMAS: AgentToolSchema[] = [{
       facecam: {
         type: 'object',
         description: 'plan: facecam overlay. {assetId?, position?: bottom-right|bottom-left|top-right|top-left, size?: 0.1–0.6 of the canvas (default 0.28), startSeconds?, endSeconds?, enabled?}. Omit assetId to use the detected facecam.',
+      },
+      script: {
+        type: 'string',
+        description: 'align_script/plan: the written voiceover script, verbatim (Devanagari or Roman). Optional directions in [brackets]: [sfx: sad trombone], [meme: facepalm], [broll: map], [zoom], [punchline], [pause]; "# Heading" lines mark a new section. Remembered for this voiceover, so later calls may omit it; "" forgets it.',
       },
       planId: { type: 'string', description: 'apply: id returned by plan.' },
       plan: { type: 'object', description: 'apply: a plan object (as returned by plan, optionally with entries removed or retimed).' },
@@ -141,27 +145,6 @@ function librarySearch(http: AssetLibraryHttp): LibrarySearch {
   };
 }
 
-function voiceoverItem(ctx: AgentContext): TimelineItem | null {
-  const state = ctx.getState();
-  const transcribed = state.items.filter((it) => (it.kind === 'audio' || it.kind === 'video') && hasOperationalTranscript(it));
-  const roles = identifyMediaRoles(ctx.getDoc().assets, state.fps);
-  return transcribed.find((it) => it.sourceAssetId && it.sourceAssetId === roles.voiceoverAssetId)
-    ?? transcribed.find((it) => state.tracks?.[it.track]?.name === 'Voiceover')
-    ?? transcribed.find((it) => it.kind === 'audio')
-    ?? null;
-}
-
-function planWords(item: TimelineItem, fps: number): PlanWord[] {
-  const mapper = makeWordFrameMapper(item, fps);
-  const roman = findVariantByLang(item.variants, HINGLISH_ROMAN_LANG, 'translation');
-  const romanText = new Map((roman?.words ?? []).map((w) => [w.i, w.text] as const));
-  return (item.transcript ?? []).flatMap((word, index): PlanWord[] => {
-    const frames = mapper(index);
-    if (!frames) return [];
-    return [{ index, text: romanText.get(index) ?? transliterateWord(word.text), sourceText: word.text, fromFrame: frames.fromFrame, toFrame: frames.toFrame }];
-  });
-}
-
 const density = (value: unknown, fallback: Density): Density => (value === 'off' || value === 'light' || value === 'normal' ? value : fallback);
 
 async function execPlan(args: Args, ctx: AgentContext, deps: CommentaryDeps): Promise<unknown> {
@@ -171,6 +154,8 @@ async function execPlan(args: Args, ctx: AgentContext, deps: CommentaryDeps): Pr
   if (!vo) return { error: 'No transcribed voiceover on the timeline. Run commentary_edit assemble, then transcribe_track {language:"hi"} on its track.' };
   const words = planWords(vo, fps);
   if (!words.length) return { error: 'The voiceover transcript has no playable words.' };
+  const script = resolveScript(args.script, vo, words);
+  if (script.error) return { error: script.error };
   const roles = identifyMediaRoles(ctx.getDoc().assets, fps, confirmedRoles(args.roles));
   const bottom = (state.trackOrder ?? []).filter((id) => state.tracks?.[id]?.kind === 'video');
   const mainItem = state.items.find((it) => it.kind === 'video' && it.sourceAssetId && it.sourceAssetId === roles.mainFootageAssetId)
@@ -209,6 +194,7 @@ async function execPlan(args: Args, ctx: AgentContext, deps: CommentaryDeps): Pr
       voiceover: { itemId: vo.id, startFrame: voStart, endFrame: voEnd },
       main: mainItem ? { itemId: mainItem.id, startFrame: mainItem.startFrame, endFrame: mainItem.startFrame + mainItem.durationInFrames, hasScaleKeyframes: !!mainItem.keyframes?.scale?.length } : null,
       bRollAssetIds: roles.bRollAssetIds.filter((id) => roles.assignments.some((a) => a.assetId === id && a.confidence !== 'low')),
+      ...(script.alignment ? { script: script.alignment } : {}),
     }, librarySearch(deps.http), options, deps.findBRoll ?? await defaultFindBRoll(ctx).catch(() => undefined));
   } catch (error) {
     return { error: `planning failed: ${error instanceof Error ? error.message : String(error)}` };
@@ -221,6 +207,7 @@ async function execPlan(args: Args, ctx: AgentContext, deps: CommentaryDeps): Pr
     planId,
     summary: plan.summary,
     voiceover: { itemId: vo.id, seconds: plan.durationSeconds, romanScript: !!findVariantByLang(vo.variants, HINGLISH_ROMAN_LANG, 'translation') },
+    script: script.alignment ? scriptSummary(script.alignment, script.source) : { used: false },
     entries: plan.entries.map(({ params: _params, ...entry }) => entry),
     skipped: plan.skipped.slice(0, 30),
     attributionRequired: plan.attribution,
@@ -431,9 +418,10 @@ export async function execCommentaryEditToolWith(name: string, args: Args, ctx: 
   switch (args.action) {
     case 'roles': return execRoles(args, ctx);
     case 'assemble': return execAssemble(args, ctx);
+    case 'align_script': return execAlignScript(args, ctx);
     case 'plan': return execPlan(args, ctx, deps);
     case 'apply': return execApply(args, ctx, deps);
-    default: return { error: 'action must be roles, assemble, plan or apply' };
+    default: return { error: 'action must be roles, assemble, align_script, plan or apply' };
   }
 }
 

@@ -6,6 +6,7 @@ import { createGroq } from '@ai-sdk/groq';
 import { createOpenAI } from '@ai-sdk/openai';
 
 import { versionedApiBaseUrl } from './media-provider-config.ts';
+import { transcribeWithinProviderLimit, type LongAudioDeps } from './transcription-chunking.ts';
 
 import type {
   CloudTranscriptionProvider,
@@ -158,7 +159,35 @@ function groupUtterances(words: NormalizedTranscriptWord[]): NormalizedTranscrip
   return utterances;
 }
 
+function providerModel(options: TranscriptionOptions, provider: CloudTranscriptionProvider): string {
+  return provider === 'openai' ? options.openaiModel
+    : provider === 'mistral' ? options.mistralModel
+      : provider === 'deepgram' ? options.deepgramModel
+        : provider === 'groq' ? options.groqModel
+          : provider === 'elevenlabs' ? options.elevenModel
+            : options.cartesiaModel;
+}
+
+/**
+ * Uploads within the provider's per-file cap go straight through; larger
+ * ones are compacted and, if needed, chunked (see transcription-chunking.ts).
+ */
 export async function transcribeCloudAudio(
+  options: TranscriptionOptions,
+  request: CloudTranscriptionRequest,
+  deps: Omit<LongAudioDeps, 'transcribe'> & { transcribe?: LongAudioDeps['transcribe'] } = {},
+): Promise<NormalizedTranscriptResult> {
+  return transcribeWithinProviderLimit({
+    provider: request.provider,
+    audio: request.audio,
+    cacheScope: `${providerModel(options, request.provider)}|${request.language}|${request.diarize ? 1 : 0}`,
+  }, {
+    ...deps,
+    transcribe: deps.transcribe ?? ((audio) => transcribeSingleUpload(options, { ...request, audio })),
+  });
+}
+
+async function transcribeSingleUpload(
   options: TranscriptionOptions,
   request: CloudTranscriptionRequest,
 ): Promise<NormalizedTranscriptResult> {

@@ -1,5 +1,6 @@
 import { APICallError, NoOutputGeneratedError } from 'ai';
 import { pushRunEvent, type ServerRun } from './store';
+import { isQuotaErrorCode, proxiedErrorCode } from '../llm-error-codes';
 
 /**
  * Provider-neutral failure classification for server-run LLM turns.
@@ -24,6 +25,8 @@ export interface LlmFailure {
   readonly code: LlmFailureCode;
   readonly message: string;
   readonly retryAfterMs?: number;
+  /** Provider business code forwarded by the /llm proxy (e.g. Z.ai 1305). */
+  readonly providerCode?: string;
 }
 
 const RETRYABLE_CODES: ReadonlySet<LlmFailureCode> = new Set([
@@ -40,6 +43,17 @@ const CONTEXT_BODY_PATTERN = /maximum context length|context length|tokens.*exce
 export const MAX_LLM_ATTEMPTS = 3; // 1 initial call + 2 retries
 export const INITIAL_RETRY_DELAY_MS = 500;
 export const MAX_RETRY_DELAY_MS = 10_000;
+/**
+ * Rate limits get a slower, slightly longer ladder: free tiers (Z.ai GLM
+ * Flash) answer 429 for congestion that clears in seconds, not in the
+ * 0.5 s / 1 s the transient ladder used to wait (measured on 2026-12-11: 12
+ * retries in one run, all within ~1 s, then failure). 1 call + 4 retries,
+ * waiting ~2, 4, 8, 16 s (≈30 s total) unless the provider sends Retry-After.
+ */
+export const MAX_RATE_LIMIT_ATTEMPTS = 5;
+export const INITIAL_RATE_LIMIT_DELAY_MS = 2_000;
+/** Longest Retry-After honoured; a longer one fails fast with a clear message. */
+export const MAX_RATE_LIMIT_DELAY_MS = 60_000;
 const RETRY_JITTER = 0.15;
 
 export function classifyLlmFailure(error: unknown): LlmFailure {
@@ -53,11 +67,16 @@ export function classifyLlmFailure(error: unknown): LlmFailure {
     if (statusCode === 401 || statusCode === 403) {
       return { code: 'AUTH', message: error.message };
     }
+    const providerCode = proxiedErrorCode(body);
     if (statusCode === 429) {
+      if (isQuotaErrorCode(providerCode) || QUOTA_BODY_PATTERN.test(body)) {
+        return { code: 'QUOTA', message: error.message, providerCode };
+      }
       return {
         code: 'RATE_LIMIT',
         message: error.message,
         retryAfterMs: parseRetryAfter(error.responseHeaders),
+        ...(providerCode ? { providerCode } : {}),
       };
     }
     if (statusCode === 400 || statusCode === 404 || statusCode === 413 || statusCode === 422) {
@@ -99,6 +118,18 @@ export function isRetryableLlmFailure(code: LlmFailureCode): boolean {
   return RETRYABLE_CODES.has(code);
 }
 
+/** Total calls (first + retries) allowed for one failure class. */
+export function maxAttemptsFor(failure: LlmFailure): number {
+  return failure.code === 'RATE_LIMIT' ? MAX_RATE_LIMIT_ATTEMPTS : MAX_LLM_ATTEMPTS;
+}
+
+/** A Retry-After beyond the honoured window is a long cooldown: stop, don't sleep. */
+export function exceedsRetryWindow(failure: LlmFailure): boolean {
+  return failure.code === 'RATE_LIMIT'
+    && failure.retryAfterMs !== undefined
+    && failure.retryAfterMs > MAX_RATE_LIMIT_DELAY_MS;
+}
+
 export function resolveRetryDelayMs(
   failure: LlmFailure,
   attempt: number,
@@ -108,9 +139,11 @@ export function resolveRetryDelayMs(
     && retryAfterMs !== undefined
     && Number.isFinite(retryAfterMs)
     && retryAfterMs > 0) {
-    return Math.min(retryAfterMs, MAX_RETRY_DELAY_MS);
+    return Math.min(retryAfterMs, MAX_RATE_LIMIT_DELAY_MS);
   }
-  const base = Math.min(INITIAL_RETRY_DELAY_MS * 2 ** attempt, MAX_RETRY_DELAY_MS);
+  const base = failure.code === 'RATE_LIMIT'
+    ? Math.min(INITIAL_RATE_LIMIT_DELAY_MS * 2 ** attempt, MAX_RATE_LIMIT_DELAY_MS)
+    : Math.min(INITIAL_RETRY_DELAY_MS * 2 ** attempt, MAX_RETRY_DELAY_MS);
   const jitter = base * RETRY_JITTER * (Math.random() * 2 - 1);
   return Math.max(0, Math.round(base + jitter));
 }
@@ -146,35 +179,42 @@ export async function runServerTurnWithRetry<T>(
   signal: AbortSignal,
   attempt: () => Promise<T>,
 ): Promise<T> {
-  for (let call = 0; call < MAX_LLM_ATTEMPTS; call += 1) {
+  for (let call = 0; ; call += 1) {
     try {
       return await attempt();
     } catch (error) {
       if (signal.aborted) throw error;
       const failure = classifyLlmFailure(error);
-      if (!isRetryableLlmFailure(failure.code) || call === MAX_LLM_ATTEMPTS - 1) {
+      const maxAttempts = maxAttemptsFor(failure);
+      if (!isRetryableLlmFailure(failure.code)
+        || call >= maxAttempts - 1
+        || exceedsRetryWindow(failure)) {
         throw error;
       }
       const delayMs = resolveRetryDelayMs(failure, call);
       pushRunEvent(run, 'llm-retry', {
         requestIndex,
         attempt: call + 1,
+        maxAttempts,
         code: failure.code,
+        ...(failure.providerCode ? { providerCode: failure.providerCode } : {}),
         delayMs,
       });
       if (!(await delayAbortable(delayMs, signal))) throw error;
       pushRunEvent(run, 'llm-retry-start', { requestIndex, attempt: call + 1 });
     }
   }
-  /* v8 ignore next -- the loop always returns or throws */
-  throw new Error('unreachable');
 }
 
 function parseRetryAfter(headers: Record<string, string> | undefined): number | undefined {
   const raw = headers?.['retry-after'];
   if (raw === undefined) return undefined;
   const seconds = Number(raw);
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined;
+  if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
+  const date = Date.parse(raw);
+  if (Number.isNaN(date)) return undefined;
+  const ms = date - Date.now();
+  return ms > 0 ? ms : undefined;
 }
 
 function safeMessage(error: unknown): string {

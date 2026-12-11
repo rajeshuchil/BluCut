@@ -110,6 +110,29 @@ console.log(`catalog: fx=${FX_IDS.length} lut=${LUT_IDS.length} tr=${TRANSITION_
   assert.ok(trGroup.total >= 12, `transition group must not be empty (got ${trGroup.total})`);
   assert.ok(trGroup.results.some((item) => item.id === 'builtin:tr-cross-dissolve'));
 
+  // Priority 4 regression: every group the overview advertises must list.
+  // Ungrouped items (zoom presets) were advertised as group "zoom" with a
+  // count, then listed as total 0 (seen in a live GLM run).
+  for (const category of ['zoom', 'fx', 'luts', 'transitions', 'sound-effects'] as const) {
+    const overview = await execLibraryTool('browse_library', { category }, ctx) as {
+      groups: { id: string; count: number }[];
+    };
+    for (const group of overview.groups) {
+      const listed = await execLibraryTool('browse_library', { category, group: group.id, limit: 50 }, ctx) as { total: number };
+      assert.ok(listed.total >= group.count, `${category}/${group.id}: overview says ${group.count}, list gave ${listed.total}`);
+    }
+  }
+
+  const { execEffectTool } = await import('./effect-tools');
+  const visual = ctx.getState().items.find((item) => item.kind === 'video' || item.kind === 'image');
+  if (visual) {
+    const wrong = await execEffectTool('manage_effects', {
+      action: 'add', targetItemId: visual.id, assetId: 'library:zoom:punch',
+    }, ctx) as { error?: string; hint?: string };
+    assert.match(wrong.error ?? '', /unknown effect/);
+    assert.match(wrong.hint ?? '', /edit_item/, 'library ids are redirected to edit_item');
+  }
+
   console.log('browse_library: OK');
 }
 

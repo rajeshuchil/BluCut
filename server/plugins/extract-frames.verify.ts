@@ -4,7 +4,18 @@
 // Exactly the same as uniform sampling when there are no candidates).
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { frameSeekArgs, pickDistinctTimes, sampleTimesMs } from './extract-frames.ts';
+import { writeFile, utimes, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  cachedSceneChangeTimesMs,
+  clearSceneCacheForTest,
+  frameSeekArgs,
+  pickDistinctTimes,
+  sampleTimesMs,
+  sceneAnalysisArgs,
+  SCENE_KEYFRAME_ONLY_MIN_RANGE_MS,
+} from './extract-frames.ts';
 
 const source = await readFile(new URL('./extract-frames.ts', import.meta.url), 'utf8');
 assert.doesNotMatch(source, /\bspawn\(ffprobeBin\(\)/, 'ffprobe must use the shared low-priority process launcher');
@@ -68,3 +79,48 @@ assert.deepEqual(frameSeekArgs(1500), ['-ss', '1.5'], '视频正时间继续走�
 }
 
 console.log('extract-frames.verify: ok (均匀取样/空候选兜底/变化优先/近邻去重/均摊/窗口裁剪)');
+
+// ── Priority 4: long-range scene analysis is keyframe-only, cached, and a
+// failed/timed-out analysis is never cached ──
+{
+  assert.deepEqual(sceneAnalysisArgs(0, 60_000).preInput, [], 'short ranges keep full 2 fps decode');
+  assert.match(sceneAnalysisArgs(0, 60_000).filter, /fps=2/);
+  assert.deepEqual(sceneAnalysisArgs(0, 600_000).preInput, ['-skip_frame', 'nokey'], '10-minute ranges decode keyframes only');
+  assert.doesNotMatch(sceneAnalysisArgs(0, SCENE_KEYFRAME_ONLY_MIN_RANGE_MS + 1).filter, /fps=2/);
+
+  const dir = await mkdtemp(join(tmpdir(), 'cc-scene-cache-'));
+  try {
+    const file = join(dir, 'clip.mp4');
+    await writeFile(file, 'v1');
+    clearSceneCacheForTest();
+    let calls = 0;
+    const analyse = async () => { calls += 1; return [1000, 5000]; };
+    assert.deepEqual(await cachedSceneChangeTimesMs(file, 0, 10_000, analyse), [1000, 5000]);
+    assert.deepEqual(await cachedSceneChangeTimesMs(file, 0, 10_000, analyse), [1000, 5000]);
+    assert.equal(calls, 1, 'unchanged media is analysed once');
+    await cachedSceneChangeTimesMs(file, 0, 20_000, analyse);
+    assert.equal(calls, 2, 'a different range is its own entry');
+    await writeFile(file, 'v2-longer');
+    await utimes(file, new Date(), new Date(Date.now() + 5_000));
+    await cachedSceneChangeTimesMs(file, 0, 10_000, analyse);
+    assert.equal(calls, 3, 'a replaced file is analysed afresh');
+
+    let failures = 0;
+    const failing = async () => { failures += 1; return null; };
+    assert.deepEqual(await cachedSceneChangeTimesMs(file, 0, 30_000, failing), []);
+    assert.deepEqual(await cachedSceneChangeTimesMs(file, 0, 30_000, failing), []);
+    assert.equal(failures, 2, 'failed analysis is retried, never cached');
+
+    let active = 0;
+    let peak = 0;
+    const slow = async () => { active += 1; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 20)); active -= 1; return []; };
+    await Promise.all([40_000, 50_000, 60_000].map((to) => cachedSceneChangeTimesMs(file, 0, to, slow)));
+    assert.equal(peak, 1, 'only one scene analysis runs at a time');
+  } finally {
+    clearSceneCacheForTest();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+console.log('extract-frames Priority 4 scene-cache checks passed');
+

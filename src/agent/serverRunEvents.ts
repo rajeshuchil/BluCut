@@ -105,6 +105,27 @@ function commitEvent(
   return handlers.enabled() ? handlers.commit(event) : 'ignored';
 }
 
+/**
+ * One short status line per automatic retry, so a rate-limited run reads as
+ * "waiting" instead of looking frozen. Exported for tests.
+ */
+export function llmRetryNoteText(data: unknown): string | null {
+  if (!objectRecord(data)) return null;
+  const attempt = typeof data.attempt === 'number' ? data.attempt : null;
+  const maxAttempts = typeof data.maxAttempts === 'number' ? data.maxAttempts : null;
+  const delayMs = typeof data.delayMs === 'number' ? data.delayMs : null;
+  if (attempt === null || delayMs === null) return null;
+  const code = typeof data.code === 'string' ? data.code : 'ERROR';
+  const providerCode = typeof data.providerCode === 'string' ? `, code ${data.providerCode}` : '';
+  const reason = code === 'RATE_LIMIT' ? `Provider rate limit (HTTP 429${providerCode})`
+    : code === 'TIMEOUT' ? 'Provider timed out'
+      : code === 'SERVER' ? 'Provider server error'
+        : 'Provider request failed';
+  const seconds = Math.max(1, Math.round(delayMs / 1000));
+  const of = maxAttempts !== null ? `/${maxAttempts - 1}` : '';
+  return `${reason}. Waiting ${seconds}s, then retry ${attempt}${of}. Completed edits are kept.`;
+}
+
 function handleCommit(
   outcome: ServerRunEventCommit,
   runId: string,
@@ -165,7 +186,14 @@ function bindCompletionEvents(
   runId: string,
   handlers: ServerRunEventHandlers,
 ): void {
-  for (const type of ['text-end', 'tool-result', 'finish', 'status', 'llm-retry', 'llm-retry-start']) {
+  source.addEventListener('llm-retry', (event) => {
+    const data = eventData(event);
+    handleCommit(commitEvent(event, handlers), runId, handlers, () => {
+      const text = llmRetryNoteText(data);
+      if (text) handlers.appendMessage({ role: 'note', text });
+    });
+  });
+  for (const type of ['text-end', 'tool-result', 'finish', 'status', 'llm-retry-start']) {
     source.addEventListener(type, (event) => {
       handleCommit(commitEvent(event, handlers), runId, handlers);
     });

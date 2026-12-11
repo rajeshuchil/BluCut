@@ -7,6 +7,7 @@
 import type { CapabilityKey } from '../capabilities';
 import { currentCaps } from '../capabilities';
 import type { SkillDefinition } from './skill-types';
+import { parseSkillFrontmatter } from './skill-frontmatter';
 
 export type SkillDependencyKind = CapabilityKey | 'runtime' | 'ffmpeg';
 
@@ -136,6 +137,10 @@ export function skillDependencyPrompt(
   caps: Record<CapabilityKey, boolean> = currentCaps(),
 ): string {
   if (skill.source !== 'custom') return '';
+  // A custom skill authored against this app's own tools (frontmatter
+  // `environment: openchatcut`) has no foreign services to substitute; scanning
+  // it would misread words like "voiceover" or "sfx" as TTS/sound generation.
+  if (parseSkillFrontmatter(skill.body).environment.toLowerCase() === 'openchatcut') return '';
   const deps = detectSkillDependencies(text);
   if (deps.length === 0) return '';
   const lines: string[] = [];

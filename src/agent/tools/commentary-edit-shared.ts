@@ -1,8 +1,15 @@
 // Small helpers shared by the commentary_edit actions (draft editing, tracks).
 import type { AgentContext } from '../context';
 import { makeDraft } from '../../editor/store';
-import type { MediaRole } from '../commentary/roles';
+import type { TimelineItem } from '../../editor/types';
+import { hasOperationalTranscript } from '../../transcript/types';
+import { findVariantByLang } from '../../transcript/variants';
+import { transliterateWord } from '../../../shared/hinglish/transliterate';
+import { identifyMediaRoles, type MediaRole } from '../commentary/roles';
+import type { PlanWord } from '../commentary/phrases';
 import { execEditItemTool } from './edit-item-tools';
+import { makeWordFrameMapper } from './transcript-find';
+import { HINGLISH_ROMAN_LANG } from './transcript-transliterate';
 
 export type Args = Record<string, unknown>;
 
@@ -35,4 +42,27 @@ export function draftContext(ctx: AgentContext) {
   const draft = makeDraft(ctx.getDoc());
   const inner: AgentContext = { ...ctx, commands: draft.commands, getState: draft.getState, getDoc: draft.getDoc };
   return { draft, inner };
+}
+
+/** The transcribed voiceover clip on the timeline (detected role, then track name, then any audio). */
+export function voiceoverItem(ctx: AgentContext): TimelineItem | null {
+  const state = ctx.getState();
+  const transcribed = state.items.filter((it) => (it.kind === 'audio' || it.kind === 'video') && hasOperationalTranscript(it));
+  const roles = identifyMediaRoles(ctx.getDoc().assets, state.fps);
+  return transcribed.find((it) => it.sourceAssetId && it.sourceAssetId === roles.voiceoverAssetId)
+    ?? transcribed.find((it) => state.tracks?.[it.track]?.name === 'Voiceover')
+    ?? transcribed.find((it) => it.kind === 'audio')
+    ?? null;
+}
+
+/** Voiceover words in timeline frames, Roman script for matching (the Hinglish variant when present). */
+export function planWords(item: TimelineItem, fps: number): PlanWord[] {
+  const mapper = makeWordFrameMapper(item, fps);
+  const roman = findVariantByLang(item.variants, HINGLISH_ROMAN_LANG, 'translation');
+  const romanText = new Map((roman?.words ?? []).map((w) => [w.i, w.text] as const));
+  return (item.transcript ?? []).flatMap((word, index): PlanWord[] => {
+    const frames = mapper(index);
+    if (!frames) return [];
+    return [{ index, text: romanText.get(index) ?? transliterateWord(word.text), sourceText: word.text, fromFrame: frames.fromFrame, toFrame: frames.toFrame }];
+  });
 }

@@ -3,6 +3,7 @@ import { patchAgentRun } from '../persist/agentRuntimeStore.ts';
 import {
   bindServerRunEvents,
   ServerRunToolRequestQueue,
+  llmRetryNoteText,
 } from './serverRunEvents.ts';
 import { restoreServerRunToolActivation, SERVER_RUN_CAPABILITY_HEADER } from './serverRunProtocol.ts';
 import { clearServerRunDraft } from './serverRunDraftStore.ts';
@@ -526,5 +527,13 @@ assert.equal(persistenceFailures, 1,
 
 if (original) Object.defineProperty(globalThis, 'localStorage', original);
 else Reflect.deleteProperty(globalThis, 'localStorage');
+
+// Priority 4: automatic LLM retries are visible as a short status note.
+assert.equal(
+  llmRetryNoteText({ attempt: 2, maxAttempts: 5, code: 'RATE_LIMIT', providerCode: '1305', delayMs: 4100 }),
+  'Provider rate limit (HTTP 429, code 1305). Waiting 4s, then retry 2/4. Completed edits are kept.',
+);
+assert.match(llmRetryNoteText({ attempt: 1, code: 'SERVER', delayMs: 300 }) ?? '', /^Provider server error\. Waiting 1s, then retry 1\./);
+assert.equal(llmRetryNoteText({ code: 'RATE_LIMIT' }), null, 'malformed events add no note');
 
 console.log('server run session storage verification passed');

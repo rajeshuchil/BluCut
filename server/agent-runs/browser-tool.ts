@@ -5,7 +5,7 @@ import type { AgentToolSchema } from '../../src/agent/tool-schema';
 import { toolResultModelOutput } from '../../src/agent/tool-result-output';
 import {
   isFailedToolResult,
-  toolFailureReason,
+  toolFailureMessageForModel,
   ToolFailureTracker,
 } from '../../src/agent/toolFailure';
 import { toolExecutionMode } from '../../src/agent/tools/execution-modes';
@@ -90,7 +90,7 @@ export async function executeBrowserTool(
     if (followup) activation.followupText = followup;
     const shaped = activation.current.withToolResult(schema.name, delivered);
     activation.current = shaped.activation;
-    if (isFailedToolResult(shaped.result)) throw new Error(toolFailureReason(shaped.result));
+    if (isFailedToolResult(shaped.result)) throw new Error(toolFailureMessageForModel(shaped.result));
     activation.toolFailures.record(schema.name, { success: true, result: shaped.result });
     if (!followup) recordTool(activation, schema, args);
     if (cacheablePureTool(schema.name)) {

@@ -36,7 +36,43 @@ export interface ProxyRoute {
   /** Normalize generic relay responses so provider SDKs can parse JSON. */
   forceJsonContentType?: boolean;
   /** Replace upstream error bodies with one actionable message. */
-  errorMessage?: (status: number, req: IncomingMessage) => string;
+  errorMessage?: (status: number, req: IncomingMessage, upstream: UpstreamErrorFacts) => string;
+}
+
+/**
+ * The only upstream error facts that survive the body replacement: a short
+ * provider error code (e.g. Z.ai `1305` overloaded vs `1113` no balance) and
+ * the `Retry-After` header. Retry classification needs both; the raw body
+ * stays hidden because it can carry account or debug details.
+ */
+export interface UpstreamErrorFacts {
+  readonly code?: string;
+  readonly retryAfter?: string;
+}
+
+const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,48}$/;
+
+export function upstreamErrorCode(body: string): string | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(body); } catch { return undefined; }
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const record = parsed as Record<string, unknown>;
+  const nested = record.error && typeof record.error === 'object'
+    ? record.error as Record<string, unknown>
+    : null;
+  for (const candidate of [nested?.code, record.code]) {
+    const value = typeof candidate === 'number' ? String(candidate) : candidate;
+    if (typeof value === 'string' && SAFE_ERROR_CODE.test(value)) return value;
+  }
+  return undefined;
+}
+
+function safeRetryAfter(value: string | string[] | undefined): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  // delta-seconds or an HTTP-date; anything else is dropped.
+  return /^\d{1,6}(\.\d+)?$/.test(trimmed) || !Number.isNaN(Date.parse(trimmed)) ? trimmed : undefined;
 }
 
 export function proxyMiddleware(route: ProxyRoute): Middleware {
@@ -84,14 +120,35 @@ export function proxyMiddleware(route: ProxyRoute): Middleware {
     }, (upRes) => {
       const status = upRes.statusCode ?? 502;
       if (status >= 400 && route.errorMessage) {
+        const errorMessage = route.errorMessage;
         const chunks: Buffer[] = [];
-        upRes.on('data', (chunk) => chunks.push(chunk));
-        upRes.on('end', () => {
+        let size = 0;
+        const respond = (): void => {
+          if (res.headersSent || res.writableEnded) return;
           const body = Buffer.concat(chunks).toString('utf8').slice(0, 2000);
           console.warn(`[proxy] upstream ${status} for ${target.host}${basePath}${requestPath} · ${body}`);
+          const facts: UpstreamErrorFacts = {
+            // Only quota/rate-limit codes are forwarded: retry classification
+            // needs them; every other error body stays fully replaced.
+            code: status === 402 || status === 429 ? upstreamErrorCode(body) : undefined,
+            retryAfter: safeRetryAfter(upRes.headers['retry-after']),
+          };
+          const headers: Record<string, string> = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+          if (facts.retryAfter) headers['Retry-After'] = facts.retryAfter;
+          res.writeHead(status, headers);
+          res.end(JSON.stringify({
+            error: {
+              message: errorMessage(status, req, facts),
+              ...(facts.code ? { code: facts.code } : {}),
+            },
+          }));
+        };
+        upRes.on('data', (chunk: Buffer) => {
+          // Error bodies are small; keep at most 16 KiB for code extraction.
+          if (size < 16 * 1024) { chunks.push(chunk); size += chunk.length; }
         });
-        res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ error: { message: route.errorMessage(status, req) } }));
+        upRes.on('end', respond);
+        upRes.on('error', respond);
         return;
       }
       const outHeaders: Record<string, string | string[]> = {};
